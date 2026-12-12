@@ -48,7 +48,7 @@ python -m unittest discover -s tests                   # the factory's own tests
 **Windows:** keep `--runs-dir` short. Paths over 260 characters make file writes fail.
 
 ## Configure (`factory.toml`)
-One model is enough. Set `roles.<agent>` to a list: first is primary, the rest are fallbacks used on rate limits/outages. Use a different model for the Reviewer than the Builder when you can. Token budget, time cap, retries and step limits are in `[run]`; the requirements conversation in `[requirements]`; the deploy step in `[deploy]`; Factory Floor reporting in `[reporting]`. Set `price_in` / `price_out` (USD per 1M tokens) on each model so the log and report show real cost.
+One model is enough. Set `roles.<agent>` to a list: first is primary, the rest are fallbacks: any failure (rate limit, quota, outage, timeout) moves to the next model at once, with no retry or waiting. Use a different model for the Reviewer than the Builder when you can. Token budget, time cap, retries and step limits are in `[run]`; the requirements conversation in `[requirements]`; the deploy step in `[deploy]`; Factory Floor reporting in `[reporting]`. Set `price_in` / `price_out` (USD per 1M tokens) on each model so the log and report show real cost.
 
 Copy `.env.example` to `.env` next to `factory.toml` and fill it in (it is git-ignored; variables already set in the environment win). All keys and tokens live there, never in `factory.toml`.
 

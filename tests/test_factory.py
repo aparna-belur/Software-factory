@@ -47,15 +47,13 @@ class ModelFromEnvTests(unittest.TestCase):
         self.assertIn("T_NOPE", str(ctx.exception))
 
 
-class RateLimitTests(unittest.TestCase):
-    """HTTP 429 means wait and stay on the same model; it must not fall over to another one."""
+class FallbackTests(unittest.TestCase):
+    """Any failure moves straight to the next model: no retry and no waiting."""
 
-    def make(self, outcomes):
+    def make(self, outcomes, models=("a", "b", "c")):
         from factory import llm as llm_mod
-        cfg = Config({"run": {"llm_backoff_sec": 0, "llm_rate_limit_max_wait_sec": 0, "llm_rate_limit_retries": 3},
-                      "models": {"a": {"provider": "openai_compat", "base_url": "http://x", "model": "ma"},
-                                 "b": {"provider": "openai_compat", "base_url": "http://x", "model": "mb"}},
-                      "roles": {"builder": ["a", "b"]}}, ROOT)
+        cfg = Config({"models": {n: {"provider": "openai_compat", "base_url": "http://x", "model": "m" + n} for n in models},
+                      "roles": {"builder": list(models)}}, ROOT)
         llm = llm_mod.LLM(cfg, RunLog(Path(tempfile.mkdtemp(prefix="fl"))))
         calls = []
 
@@ -68,43 +66,44 @@ class RateLimitTests(unittest.TestCase):
         llm._call = fake
         return llm, calls
 
-    def test_waits_and_stays_on_the_same_model(self):
-        from factory.llm import _RateLimited
-        llm, calls = self.make([_RateLimited("429", 0.0), _RateLimited("429", 0.0), "ok"])
-        self.assertEqual(llm.chat("builder", [{"role": "user", "content": "hi"}]), "ok")
-        self.assertEqual(calls, ["a", "a", "a"])                    # never touched model b
+    def chat(self, llm):
+        from unittest import mock
+        with mock.patch("factory.llm.time.sleep") as sleep:
+            out = llm.chat("builder", [{"role": "user", "content": "hi"}])
+        self.assertEqual(sleep.call_count, 0)                    # never waits
+        return out
 
-    def test_parses_the_wait_from_groq_message_and_header(self):
-        from factory.llm import _rate_limited, _RateLimited
-        e = _rate_limited('Rate limit reached ... Limit 7000, Used 6648, Requested 2472. Please try again in 18.17s.', None)
-        self.assertIsInstance(e, _RateLimited)
-        self.assertAlmostEqual(e.wait, 18.17, places=1)
-        self.assertEqual(_rate_limited("x", "5").wait, 5.0)         # Retry-After header wins when present
-        self.assertAlmostEqual(_rate_limited("try again in 250ms", None).wait, 0.25, places=2)
+    def test_every_kind_of_failure_goes_to_the_next_model_at_once(self):
+        from factory.llm import _Fatal, _Transient
+        llm, calls = self.make([_Transient("HTTP 429: rate limited"), _Fatal("HTTP 402: no credit"), "from c"])
+        self.assertEqual(self.chat(llm), "from c")
+        self.assertEqual(calls, ["a", "b", "c"])                  # one try each, in priority order
 
-    def test_daily_quota_fails_fast_instead_of_waiting(self):
-        from factory.llm import _rate_limited, _Fatal
-        msg = "Rate limit reached for model `m` on tokens per day (TPD): Limit 200000, Used 199990, Requested 3000. Please try again in 1h2m3s."
-        self.assertIsInstance(_rate_limited(msg, None), _Fatal)
+    def test_a_working_first_model_is_the_only_one_called(self):
+        llm, calls = self.make(["ok"])
+        self.assertEqual(self.chat(llm), "ok")
+        self.assertEqual(calls, ["a"])
 
-    def test_long_waits_are_parsed_and_not_waited_for(self):
-        from factory.llm import _rate_limited, _RateLimited
-        e = _rate_limited("try again in 2m10.5s", None)
-        self.assertIsInstance(e, _RateLimited)
-        self.assertAlmostEqual(e.wait, 130.5, places=1)
-        llm, calls = self.make([_RateLimited("429", 500.0), "from b"])   # asked to wait 500s, cap is 0s here
-        self.assertEqual(llm.chat("builder", [{"role": "user", "content": "hi"}]), "from b")
-        self.assertEqual(calls, ["a", "b"])                              # did not sit and wait
+    def test_all_models_failing_raises_with_every_reason(self):
+        from factory.llm import LLMError, _Transient
+        llm, calls = self.make([_Transient("rate limited"), _Transient("timeout"), _Transient("empty reply")])
+        with self.assertRaises(LLMError) as ctx:
+            self.chat(llm)
+        self.assertEqual(calls, ["a", "b", "c"])
+        for word in ("a: rate limited", "b: timeout", "c: empty reply"):
+            self.assertIn(word, str(ctx.exception))
 
-    def test_request_bigger_than_the_limit_fails_instead_of_waiting_forever(self):
-        from factory.llm import _rate_limited, _Fatal
-        self.assertIsInstance(_rate_limited("Limit 7000, Used 10, Requested 9000. try again in 3s", None), _Fatal)
-
-    def test_gives_up_after_the_wait_budget_then_falls_back(self):
-        from factory.llm import _RateLimited
-        llm, calls = self.make([_RateLimited("429", 0.0)] * 4 + ["from b"])
-        self.assertEqual(llm.chat("builder", [{"role": "user", "content": "hi"}]), "from b")
-        self.assertEqual(calls, ["a", "a", "a", "a", "b"])         # 1 try + 3 waits on a, then b
+    def test_http_429_and_5xx_are_failures_not_waits(self):
+        import io
+        import urllib.error
+        from unittest import mock
+        from factory import llm as llm_mod
+        llm, _ = self.make(["unused"])
+        for code in (429, 503):
+            err = urllib.error.HTTPError("http://x", code, "x", {}, io.BytesIO(b"{}"))
+            with mock.patch.object(llm_mod.urllib.request, "urlopen", side_effect=err):
+                with self.assertRaises(llm_mod._Transient):
+                    llm._call_http({"base_url": "http://x", "model": "m"}, [{"role": "user", "content": "hi"}])
 
 
 class ParseActionTests(unittest.TestCase):
@@ -555,22 +554,27 @@ class HttpClientTests(unittest.TestCase):
         self.srv.shutdown()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_retry_strip_think_usage_and_cost(self):
+    def test_429_goes_to_the_backup_at_once_then_think_usage_and_cost(self):
         from factory.llm import LLM
-        text = LLM(self.cfg, self.log).chat("builder", [{"role": "user", "content": "hi"}])
-        self.assertEqual(text, '{"tool":"finish","args":{"result":"ok"}}')
-        self.assertEqual(self.hits["primary"], 2)             # 429 once, then success
+        llm = LLM(self.cfg, self.log)
+        text = llm.chat("builder", [{"role": "user", "content": "hi"}])      # primary answers 429 -> backup answers
+        self.assertEqual(text, '{"tool":"finish","args":{"result":"ok"}}')   # <think> text removed
+        self.assertEqual(self.hits, {"primary": 1, "backup": 1})              # no retry of the primary
         self.assertEqual((self.log.tokens_in, self.log.tokens_out), (11, 7))
+        self.assertEqual(self.log.cost, 0.0)                                  # the backup has no prices
+        llm.chat("builder", [{"role": "user", "content": "again"}])           # primary is healthy again
+        self.assertEqual(self.hits["primary"], 2)
         self.assertAlmostEqual(self.log.cost, (11 * 1.0 + 7 * 2.0) / 1e6)
         self.assertEqual(self.auth[0], "Bearer k")
 
     def test_fatal_error_falls_back_to_next_model(self):
         from factory.llm import LLM
         llm = LLM(self.cfg, self.log)
-        llm.chat("builder", [{"role": "user", "content": "warm up"}])   # consumes the 429
-        text = llm.chat("builder", [{"role": "user", "content": "die"}])
+        llm.chat("builder", [{"role": "user", "content": "warm up"}])   # consumes the 429 (served by the backup)
+        before = self.hits["backup"]
+        text = llm.chat("builder", [{"role": "user", "content": "die"}])   # primary answers 400
         self.assertIn("finish", text)
-        self.assertEqual(self.hits["backup"], 1)
+        self.assertEqual(self.hits["backup"], before + 1)
 
 
 class DatabricksTests(unittest.TestCase):

@@ -1,6 +1,6 @@
 # Factory config: the one file that controls the factory.
-# Models: a planner/developer model from .env, plus Groq (below). Ollama and any other OpenAI-compatible endpoint also work: define a
-# [models.<name>] block and point the roles at it.
+# Models: NVIDIA, Databricks, Groq and a planner model from .env (below). Ollama and any other OpenAI-compatible endpoint also
+# work: define a [models.<name>] block and point the roles at it.
 # Tokens and keys never go in this file: use environment variables (.env) or factory.local.toml (git-ignored).
 # Check it with:  python run.py doctor
 
@@ -72,8 +72,7 @@ price_out = 0.0
 # Put your key in .env next to this file:  GROQ_API_KEY=gsk_...   (create one at https://console.groq.com/keys)
 # Groq speaks the OpenAI chat protocol, so it uses provider = "openai_compat". `model` is the id exactly as
 # https://console.groq.com/docs/models lists it; the ids below are examples, replace them if Groq renames them.
-# Free-tier Groq has per-minute token limits: HTTP 429 is retried with backoff, and a role's fallback model
-# (second name in [roles]) is tried if a model keeps failing.
+# Free-tier Groq has per-minute and per-day token limits: a 429 makes the factory call the role's next model at once.
 # Set price_in / price_out from Groq's pricing page if you want real cost in the report.
 
 [models.groq_gptoss]
@@ -98,23 +97,21 @@ timeout_sec = 120
 price_in = 0.0
 price_out = 0.0
 
-# ---- OpenRouter (Manager) -----------------------------------------------------------------------
-# Key in .env as OPENROUTER_API. OpenRouter is OpenAI-compatible; `model` is the id from https://openrouter.ai/models.
-# price_in / price_out are USD per 1M tokens (from OpenRouter's listing), used for the cost columns.
-# OpenRouter refuses a request whose max_tokens the account balance cannot cover (HTTP 402), so keep max_tokens modest.
+# ---- OpenRouter (first choice for every agent for now) -------------------------------------------
+# Address and key come from .env (OPENROUTER_BASE_URL, OPENROUTER_API_KEY). OpenRouter is OpenAI-compatible; `model` is the
+# id from https://openrouter.ai/models. price_in / price_out are USD per 1M tokens from OpenRouter's listing.
 [models.openrouter_qwen4]
 provider = "openai_compat"
-base_url = "https://openrouter.ai/api/v1"
-api_key_env = "OPENROUTER_API"
+base_url_env = "OPENROUTER_BASE_URL"
+api_key_env = "OPENROUTER_API_KEY"
 model = "qwen/qwen4-35b-a3b"
 temperature = 0.2
-max_tokens = 2000
-max_tokens_cap = 3000
+max_tokens = 4096
 timeout_sec = 120
 price_in = 0.024
 price_out = 0.144
 
-# ---- NVIDIA (last fallback) -----------------------------------------------------------------------
+# ---- NVIDIA -----------------------------------------------------------------------
 # Key in .env as NVIDIA_API. NVIDIA's API is OpenAI-compatible; `model` is the id from https://build.nvidia.com/models.
 [models.nvidia_nemotron]
 provider = "openai_compat"
@@ -162,18 +159,19 @@ price_out = 0.0
 # max_tokens = 2048
 
 # ---- which agent uses which model -----------------------------------------------------------
-# A list per agent, in priority order: the first is used; the next ones only if it fails outright (bad key, no credit,
-# a daily quota used up, an outage). A per-minute rate limit never triggers the fallback: the factory waits and stays
-# on the model. Models:
+# A list per agent, in priority order: the first is used; the next ones only if it fails (bad key, no credit,
+# a daily quota used up, a rate limit, an outage, a timeout). There is no retry and no waiting: one try per model, and
+# the next model is called at once. If every model in the list fails the run stops. Models:
 #   dbx_qwen          Qwen3-Next 80B-A3B on the Databricks gateway
 #   groq_qwen         Qwen 3.8 27B on Groq (very fast; free tier: 200k tokens/day per model)
 #   planner           qwen3-coder-next on your own endpoint (BASE_URL / MODEL / TOKEN in .env)
-#   openrouter_qwen4  Qwen 4 35B-A3B on OpenRouter (cheap; replies capped by max_tokens)
-#   nvidia_nemotron   Nemotron 3.5 Lightning 30B-A3B on NVIDIA (not a Qwen; the last fallback)
-# Every agent ends with dbx_qwen and then nvidia_nemotron as its last fallbacks; the Manager starts with dbx_qwen.
+#   nvidia_nemotron   Nemotron 3.5 Lightning 30B-A3B on NVIDIA (not a Qwen)
+#   openrouter_qwen4  Qwen 4 35B-A3B on OpenRouter (first choice for every agent for now)
+# For now every agent tries openrouter_qwen4 first, then nvidia_nemotron, then its own order (the Manager: Databricks next;
+# the others: ending with dbx_qwen).
 [roles]
-manager   = ["dbx_qwen", "groq_qwen", "planner", "nvidia_nemotron"]                        # REQUIREMENTS: questions + spec
-architect = ["planner", "groq_qwen", "openrouter_qwen4", "dbx_qwen", "nvidia_nemotron"]    # DESIGN: the plan (tasks with depends_on)
-tester    = ["groq_qwen", "openrouter_qwen4", "planner", "dbx_qwen", "nvidia_nemotron"]    # DESIGN: tests written from the spec, before code
-builder   = ["planner", "groq_qwen", "openrouter_qwen4", "dbx_qwen", "nvidia_nemotron"]    # DEVELOP: writes the code
-reviewer  = ["groq_qwen", "openrouter_qwen4", "planner", "dbx_qwen", "nvidia_nemotron"]    # DEVELOP: reviews each diff
+manager   = ["openrouter_qwen4", "nvidia_nemotron", "dbx_qwen", "groq_qwen", "planner"]                        # REQUIREMENTS: questions + spec
+architect = ["openrouter_qwen4", "nvidia_nemotron", "planner", "groq_qwen", "dbx_qwen"]    # DESIGN: the plan (tasks with depends_on)
+tester    = ["openrouter_qwen4", "nvidia_nemotron", "groq_qwen", "planner", "dbx_qwen"]    # DESIGN: tests written from the spec, before code
+builder   = ["openrouter_qwen4", "nvidia_nemotron", "planner", "groq_qwen", "dbx_qwen"]    # DEVELOP: writes the code
+reviewer  = ["openrouter_qwen4", "nvidia_nemotron", "groq_qwen", "planner", "dbx_qwen"]    # DEVELOP: reviews each diff

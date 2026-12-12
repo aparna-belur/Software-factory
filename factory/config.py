@@ -22,10 +22,6 @@ DEFAULT_RUN = {
     "command_timeout_sec": 300,
     "observation_chars": 3000,      # max chars of any tool output shown to a model
     "history_keep_full": 6,         # newest messages kept in full; older ones are trimmed
-    "llm_retries": 3,
-    "llm_backoff_sec": 2,
-    "llm_rate_limit_retries": 12,   # HTTP 429 waits per model before giving up on it (each waits as long as the server asks)
-    "llm_rate_limit_max_wait_sec": 90,  # longest single wait for a rate limit
 }
 
 DEFAULT_REQUIREMENTS = {

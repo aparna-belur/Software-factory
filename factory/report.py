@@ -155,7 +155,8 @@ class FactoryFloor:
         value = self.creds.token if self.creds.header.lower() != "authorization" else f"Bearer {self.creds.token}"
         req = urllib.request.Request(
             self.url, data=json.dumps(body).encode("utf-8"), method="POST",
-            headers={self.creds.header: value, "Content-Type": "application/json"})
+            headers={self.creds.header: value, "Content-Type": "application/json",
+                     "User-Agent": "software-factory/1.0"})   # Cloudflare blocks urllib's default agent (403 / 1010)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 ok = 200 <= r.status < 300

@@ -8,8 +8,8 @@ Databricks (provider = "databricks") is the same protocol; the client builds the
                        https://<host>/oidc/v1/token for a short-lived token, cached and renewed before it expires
   auth = "token"   ->  a personal access token from DATABRICKS_TOKEN
 
-Per role: a list of model names (primary first, then fallbacks). Rate limits and server errors are
-retried with backoff; hard failures move on to the next model. A `scripted` provider replays canned
+Per role: a list of model names (primary first, then fallbacks). Any failure, including a rate limit, moves on to
+the next model at once: there is no retry and no waiting between models. A `scripted` provider replays canned
 replies from a JSON file so the whole pipeline can be tested without any model.
 """
 from __future__ import annotations
@@ -41,14 +41,6 @@ class _Transient(Exception):
 
 class _Fatal(Exception):
     pass
-
-
-class _RateLimited(_Transient):
-    """HTTP 429. `wait` is how long the server says to wait (seconds), 0 if it did not say."""
-
-    def __init__(self, msg: str, wait: float = 0.0):
-        super().__init__(msg)
-        self.wait = wait
 
 
 _THINK = re.compile(r"<think>.*?</think>", re.S)
@@ -100,29 +92,6 @@ def _from_tool_calls(msg: dict) -> str:
     return ""
 
 
-_WAIT_UNITS = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
-
-
-def _rate_limited(msg: str, retry_after: str | None) -> Exception:
-    """Build the error for an HTTP 429: how long to wait, or a hard failure if waiting cannot help."""
-    if re.search(r"per day|\((?:TPD|RPD)\)|daily", msg, re.I):
-        # a daily quota does not come back within minutes: fail now so the run can stop or use a fallback model
-        return _Fatal(f"daily quota used up for this model: {msg[:260]}")
-    m = re.search(r"Limit (\d+), Used \d+, Requested (\d+)", msg)
-    if m and int(m.group(2)) > int(m.group(1)):   # one request bigger than the per-minute allowance
-        return _Fatal(f"{msg[:200]}  (a single request is larger than the per-minute limit: waiting cannot help)")
-    wait = 0.0
-    try:
-        wait = float(retry_after) if retry_after else 0.0
-    except ValueError:
-        pass
-    if not wait:
-        t = re.search(r"try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s))+)", msg)   # e.g. 18.1s, 2m10.5s, 250ms
-        if t:
-            wait = sum(float(n) * _WAIT_UNITS[u] for n, u in re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", t.group(1)))
-    return _RateLimited(msg, wait)
-
-
 def _https(url: str) -> str:
     url = url.strip()
     return url if url.startswith(("http://", "https://")) else "https://" + url
@@ -140,48 +109,23 @@ class LLM:
         if self.log.total_tokens() > self.cfg.get("token_budget"):
             raise BudgetExceeded(f"token budget {self.cfg.get('token_budget')} exceeded")
         errors: list[str] = []
-        max_limited = self.cfg.get("llm_rate_limit_retries")
         for name in self.cfg.roles[role]:
             m = self.cfg.models[name]
-            attempt = limited = 0
-            while attempt <= self.cfg.get("llm_retries"):
-                t0 = time.time()
-                try:
-                    text, tin, tout = self._call(name, m, role, messages)
-                except _RateLimited as e:
-                    # Not a failure of the model: it just wants us to slow down. Wait as long as it asks
-                    # and stay on this model (switching would change who answers mid-session).
-                    limited += 1
-                    cap = self.cfg.get("llm_rate_limit_max_wait_sec")
-                    if e.wait > cap:
-                        errors.append(f"{name}: would have to wait {e.wait:.0f}s (more than {cap}s): {e}")
-                        self.log.event("llm_fail", role=role, model=name, error=f"rate limit wait {e.wait:.0f}s: {str(e)[:240]}")
-                        break
-                    if limited > max_limited:
-                        errors.append(f"{name}: still rate limited after {max_limited} waits: {e}")
-                        self.log.event("llm_fail", role=role, model=name, error=str(e)[:300])
-                        break
-                    wait = min(max(e.wait + 1, self.cfg.get("llm_backoff_sec")), cap)
-                    self.log.event("llm_rate_limited", role=role, model=name, wait_sec=round(wait, 1),
-                                   n=limited, error=str(e)[:200])
-                    time.sleep(wait)
-                    continue
-                except _Transient as e:
-                    errors.append(f"{name}: {e}")
-                    self.log.event("llm_retry", role=role, model=name, attempt=attempt, error=str(e)[:300])
-                    time.sleep(min(self.cfg.get("llm_backoff_sec") * (2 ** attempt), 30))
-                    attempt += 1
-                    continue
-                except _Fatal as e:
-                    errors.append(f"{name}: {e}")
-                    self.log.event("llm_fail", role=role, model=name, error=str(e)[:300])
-                    break  # try the next model
-                text = _THINK.sub("", text).strip()
-                cost = tin * m.get("price_in", 0.0) / 1e6 + tout * m.get("price_out", 0.0) / 1e6
-                self.log.add_usage(role, name, tin, tout, cost, int((time.time() - t0) * 1000),
-                                   provider=m.get("provider", "openai_compat"), model_id=m.get("model", name),
-                                   price_in=m.get("price_in", 0.0), price_out=m.get("price_out", 0.0))
-                return text
+            t0 = time.time()
+            try:
+                text, tin, tout = self._call(name, m, role, messages)
+            except (_Transient, _Fatal) as e:
+                # Any failure (rate limit, quota, no credit, outage, timeout, bad reply): no retry and no waiting,
+                # the next model in the role's list is called straight away.
+                errors.append(f"{name}: {e}")
+                self.log.event("llm_fail", role=role, model=name, error=str(e)[:300])
+                continue
+            text = _THINK.sub("", text).strip()
+            cost = tin * m.get("price_in", 0.0) / 1e6 + tout * m.get("price_out", 0.0) / 1e6
+            self.log.add_usage(role, name, tin, tout, cost, int((time.time() - t0) * 1000),
+                               provider=m.get("provider", "openai_compat"), model_id=m.get("model", name),
+                               price_in=m.get("price_in", 0.0), price_out=m.get("price_out", 0.0))
+            return text
         raise LLMError(f"all models failed for role '{role}': " + "; ".join(errors[-4:]))
 
     def probe(self, name: str) -> tuple[str, int, int, float]:
@@ -332,9 +276,7 @@ class LLM:
                 data = json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             snippet = e.read().decode("utf-8", "replace")[:300]
-            if e.code == 429:
-                raise _rate_limited(f"HTTP 429: {snippet}", e.headers.get("Retry-After") if e.headers else None)
-            if e.code in (408, 409, 425) or e.code >= 500:
+            if e.code in (408, 409, 425, 429) or e.code >= 500:
                 raise _Transient(f"HTTP {e.code}: {snippet}")
             raise _Fatal(f"HTTP {e.code}: {snippet}")
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as e:
