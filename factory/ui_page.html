@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Software Factory</title>
+<link rel="icon" href="https://coditas-brand-assets.web.app/logos/safi-gradient-transparent.png" type="image/png">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Urbanist:wght@600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --violet:#9900E6; --turquoise:#11CAE6; --red:#FF174F; --purple:#5B0FFE;
+  --text:#171717; --grey1:#736A85; --grey2:#EBE9EF; --grey3:#f5f5f5;
+  --gradient:linear-gradient(135deg,#9900E6,#11CAE6);
+  --heading:'Urbanist',system-ui,sans-serif; --body:'Inter',system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--grey3);color:var(--text);font:400 1rem/1.6 var(--body)}
+header{background:#fff;border-bottom:1px solid var(--grey2);padding:14px 24px;display:flex;align-items:center;gap:16px}
+header img{height:32px}
+header .name{font:700 1.25rem/1 var(--heading)}
+main{max-width:820px;margin:0 auto;padding:28px 20px 64px}
+h1{font:800 2rem/1.2 var(--heading);margin:0 0 4px}
+h2{font:700 1.25rem/1.3 var(--heading);margin:0 0 8px}
+.lead{color:var(--grey1);margin:0 0 24px}
+.steps{display:flex;gap:8px;margin:0 0 24px;padding:0;list-style:none;font:500 .875rem/1 var(--body)}
+.steps li{flex:1;padding:10px 12px;border-radius:8px;background:#fff;border:1px solid var(--grey2);color:var(--grey1)}
+.steps li.on{border-color:var(--violet);color:var(--violet);font-weight:600}
+.steps li.done{color:var(--text)}
+.steps li.done::before{content:"\2713  ";color:#16a34a}
+.card{background:#fff;border:1px solid var(--grey2);border-radius:12px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,.06);margin-bottom:16px}
+label{display:block;font:600 .875rem/1.4 var(--body);margin:0 0 6px}
+.hint{font-size:.875rem;color:var(--grey1);margin:6px 0 0}
+input[type=text],input[type=password],textarea{width:100%;font:400 1rem/1.5 var(--body);padding:11px 12px;border:1px solid var(--grey2);border-radius:8px;background:#fff;color:var(--text)}
+textarea{min-height:150px;resize:vertical}
+input:focus,textarea:focus{outline:2px solid var(--violet);outline-offset:0;border-color:var(--violet)}
+.choices{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:18px 0}
+.choice{position:relative;border:2px solid var(--grey2);border-radius:12px;padding:14px 16px;cursor:pointer;margin:0;font-weight:400}
+.choice input{position:absolute;opacity:0}
+.choice b{display:block;font:600 1rem/1.3 var(--heading)}
+.choice span{color:var(--grey1);font-size:.875rem}
+.choice:has(input:checked){border-color:var(--violet);background:#faf2ff}
+.choice:has(input:focus-visible){outline:2px solid var(--violet);outline-offset:2px}
+.btn{font:600 1rem/1 var(--body);padding:13px 26px;border-radius:8px;border:none;cursor:pointer;color:#fff;background:var(--violet)}
+.btn:hover{opacity:.92}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.cta{background:var(--gradient)}
+.btn.ghost{background:transparent;color:var(--violet);border:2px solid var(--violet);padding:11px 22px}
+.link{background:none;border:none;color:var(--violet);cursor:pointer;font:500 .875rem var(--body);padding:0;text-decoration:underline}
+.alert{padding:12px 16px;border-radius:8px;font-size:.875rem;line-height:1.5;border-left:4px solid;margin:0 0 16px;word-break:break-word}
+.alert.err{background:#fef2f2;border-color:var(--red)}
+.alert.warn{background:#fffbeb;border-color:#f59e0b}
+.alert.ok{background:#f0fdf4;border-color:#22c55e}
+.alert.info{background:#f0f9ff;border-color:var(--turquoise)}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:18px}
+.spin{width:18px;height:18px;border:3px solid var(--grey2);border-top-color:var(--violet);border-radius:50%;animation:s 0.8s linear infinite;display:inline-block;vertical-align:-3px;margin-right:8px}
+@keyframes s{to{transform:rotate(360deg)}}
+.hidden{display:none!important}
+.phases{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:0 0 16px}
+.phase{padding:10px;border-radius:8px;border:1px solid var(--grey2);background:#fff;font:600 .875rem/1.3 var(--body);text-align:center;color:var(--grey1)}
+.phase small{display:block;font-weight:400;font-size:.75rem}
+.phase.running{border-color:var(--violet);color:var(--violet);background:#faf2ff}
+.phase.done{color:#15803d;border-color:#86efac;background:#f0fdf4}
+.phase.failed,.phase.stopped{color:var(--red);border-color:var(--red);background:#fef2f2}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.stat .v{font:700 1.05rem/1.3 var(--heading);word-break:break-word}
+.stat .l{font-size:.75rem;color:var(--grey1)}
+pre{margin:0;white-space:pre-wrap;word-break:break-word;font:400 .8125rem/1.5 ui-monospace,Consolas,monospace}
+.log{background:#171717;color:#e5e5e5;border-radius:8px;padding:14px;max-height:320px;overflow:auto}
+.spec{background:var(--grey3);border-radius:8px;padding:14px;max-height:360px;overflow:auto;margin:10px 0 14px}
+.q{border:2px solid var(--violet)}
+.path{font:400 .8125rem ui-monospace,Consolas,monospace;background:var(--grey3);padding:2px 6px;border-radius:4px;word-break:break-all}
+details summary{cursor:pointer;font:600 .875rem var(--body);margin-bottom:10px}
+@media(max-width:640px){.choices{grid-template-columns:1fr}.phases{grid-template-columns:repeat(2,1fr)}.steps{flex-direction:column}h1{font-size:1.6rem}}
+</style>
+</head>
+<body>
+<header>
+  <img src="https://coditas-brand-assets.web.app/logos/dark.png" alt="Coditas">
+  <span class="name">Software Factory</span>
+</header>
+<main>
+  <ol class="steps" id="steps">
+    <li data-n="1">1 · Repository</li><li data-n="2">2 · Problem statement</li><li data-n="3">3 · Build</li>
+  </ol>
+
+  <!-- STEP 1: repository -->
+  <section id="s-repo" class="hidden">
+    <h1>Which repository?</h1>
+    <p class="lead">Paste the link, pick how to get it, and the factory takes it from there.</p>
+    <div class="card">
+      <div id="repo-error" class="alert err hidden" role="alert"></div>
+      <label for="url">Repository link</label>
+      <input type="text" id="url" placeholder="https://github.com/owner/repo" autocomplete="off" spellcheck="false">
+      <div class="choices" role="radiogroup" aria-label="How to get the repository">
+        <label class="choice"><input type="radio" name="action" value="clone" checked>
+          <b>Clone it</b><span>Copy the repository to this computer and work on the copy.</span></label>
+        <label class="choice"><input type="radio" name="action" value="fork">
+          <b>Fork it</b><span>Make your own copy on GitHub first, then clone that. GitHub only.</span></label>
+      </div>
+      <div id="cred" class="hidden">
+        <div class="alert warn" id="cred-msg"></div>
+        <label for="token">Access token</label>
+        <input type="password" id="token" autocomplete="off" spellcheck="false" placeholder="Paste your personal access token">
+        <p class="hint">Used for this step only. It is not saved to disk and not shown again.
+          <a id="token-link" href="https://github.com/settings/tokens" target="_blank" rel="noopener" class="hidden">Create a GitHub token</a></p>
+        <details style="margin-top:10px"><summary>Not GitHub? Set a username</summary>
+          <label for="uname">Username (only if your Git host needs one)</label>
+          <input type="text" id="uname" autocomplete="off" spellcheck="false">
+        </details>
+      </div>
+      <div class="row">
+        <button class="btn" id="go-repo">Continue</button>
+        <span id="repo-busy" class="hidden"><span class="spin"></span><span id="repo-busy-text">Working…</span></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- STEP 2: problem statement -->
+  <section id="s-problem" class="hidden">
+    <h1>What should we build or fix?</h1>
+    <p class="lead">Describe the problem in your own words. The Manager may ask a few follow-up questions.</p>
+    <div class="alert ok" id="repo-ready"></div>
+    <div class="card">
+      <div id="problem-error" class="alert err hidden" role="alert"></div>
+      <div id="keys" class="hidden">
+        <div class="alert warn">The AI models need a key before a run can start: <b id="key-name"></b>.
+          Add it to <span class="path">.env</span> to keep it, or paste it here for this session only.</div>
+        <label for="key-value">Key</label>
+        <input type="password" id="key-value" autocomplete="off" spellcheck="false">
+        <div class="row" style="margin:10px 0 20px"><button class="btn ghost" id="save-key">Use this key</button></div>
+      </div>
+      <label for="problem">Problem statement</label>
+      <textarea id="problem" placeholder="e.g. Add a percentage(part, whole) function to calc.py that raises ValueError when whole is 0."></textarea>
+      <p class="hint"><label style="display:inline;font-weight:400"><input type="checkbox" id="skip"> Skip the questions: let the Manager make assumptions and write them down.</label></p>
+      <div class="row">
+        <button class="btn cta" id="go-run">Start the factory</button>
+        <button class="link" id="back-repo">Use a different repository</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- STEP 3: build -->
+  <section id="s-run" class="hidden">
+    <h1 id="run-title">The factory is working</h1>
+    <p class="lead" id="run-lead">Requirements are agreed with you first. After you approve the spec, everything else runs on its own.</p>
+    <div class="phases" id="phases"></div>
+
+    <div class="card q hidden" id="ask">
+      <h2 id="ask-title"></h2>
+      <div id="ask-q" style="margin-bottom:10px"></div>
+      <div class="spec hidden" id="ask-spec"><pre id="ask-spec-text"></pre></div>
+      <textarea id="ask-input" style="min-height:90px"></textarea>
+      <p class="hint" id="ask-hint"></p>
+      <div class="row">
+        <button class="btn" id="ask-send">Send answer</button>
+        <button class="btn cta hidden" id="ask-approve">Approve the spec</button>
+      </div>
+    </div>
+
+    <div class="card" id="stats-card">
+      <div class="stats" id="stats"></div>
+    </div>
+
+    <div class="card hidden" id="result">
+      <div id="result-banner" class="alert"></div>
+      <div class="stats" id="result-stats" style="margin-bottom:14px"></div>
+      <p>Your change is on branch <span class="path" id="r-branch"></span> in<br><span class="path" id="r-ws"></span></p>
+      <p class="hint">Nothing was pushed. Review the branch, then push or open a pull request yourself.</p>
+      <div id="r-notes"></div>
+      <details><summary>Full report</summary><div class="spec"><pre id="r-report"></pre></div></details>
+      <div class="row"><button class="btn" id="again">Start another</button></div>
+    </div>
+
+    <div class="card">
+      <details open><summary>Live log</summary><div class="log"><pre id="log"></pre></div></details>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let logLen = 0, lastAskId = 0, timer = null, last = null;
+
+async function api(path, body){
+  const opt = body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)};
+  const r = await fetch(path + (body === undefined ? '?since=' + logLen : ''), opt);
+  const d = await r.json().catch(() => ({error:'The server did not answer.'}));
+  return d;
+}
+function show(id, on){ $(id).classList.toggle('hidden', !on); }
+function msg(id, text){ $(id).textContent = text || ''; show(id, !!text); }
+
+function render(s){
+  last = s;
+  const st = s.stage;
+  const step = st === 'need_problem' ? 2 : (st === 'running' || st === 'finished') ? 3 : 1;
+  document.querySelectorAll('#steps li').forEach(li => {
+    const n = +li.dataset.n;
+    li.className = n === step ? 'on' : n < step ? 'done' : '';
+  });
+  show('s-repo', step === 1); show('s-problem', step === 2); show('s-run', step === 3);
+
+  if (step === 1){
+    const busy = st === 'getting_repo';
+    show('repo-busy', busy);
+    $('repo-busy-text').textContent = (s.action === 'fork' ? 'Forking and cloning' : 'Cloning') + '… this can take a minute';
+    $('go-repo').disabled = busy;
+    $('url').disabled = busy;
+    msg('repo-error', st === 'need_repo' ? s.error : '');
+    const needCred = st === 'need_credentials' || (busy && !$('cred').classList.contains('hidden'));
+    show('cred', needCred);
+    if (st === 'need_credentials'){
+      $('cred-msg').textContent = s.error;
+      show('token-link', !!s.token_url);
+      $('go-repo').textContent = 'Try again with this token';
+    } else if (st === 'need_repo') { $('go-repo').textContent = 'Continue'; }
+    if (!$('url').value && s.repo_url) $('url').value = s.repo_url;
+  }
+
+  if (step === 2){
+    $('repo-ready').textContent = (s.repo ? s.repo.what + ' → ' + s.repo.path : '');
+    show('keys', s.missing_keys.length > 0);
+    $('key-name').textContent = s.missing_keys.join(', ');
+    $('go-run').disabled = s.missing_keys.length > 0;
+  }
+
+  if (step === 3) renderRun(s);
+}
+
+function renderRun(s){
+  const done = s.stage === 'finished';
+  $('run-title').textContent = done ? 'Finished' : 'The factory is working';
+  $('run-lead').textContent = done ? '' : 'Requirements are agreed with you first. After you approve the spec, everything else runs on its own.';
+  show('run-lead', !done);
+  const run = s.run;
+  if (run){
+    $('phases').replaceChildren(...run.phases.map(p => {
+      const d = document.createElement('div'); d.className = 'phase ' + p.status;
+      d.textContent = p.label;
+      const sm = document.createElement('small');
+      sm.textContent = p.status === 'pending' ? 'waiting' : p.status === 'running' ? 'in progress' : p.status + (p.sec ? ' · ' + p.sec + 's' : '');
+      d.appendChild(sm); return d;
+    }));
+    const items = [['Task', run.task], ['Station', run.station], ['Tests', run.tests], ['Commits', run.commits], ['Cost', run.cost], ['Waiting on', run.stuck_on]];
+    $('stats').replaceChildren(...items.map(([l, v]) => stat(l, v)));
+  }
+  // questions and approval
+  const p = s.pending;
+  show('ask', !!p);
+  if (p && p.id !== lastAskId){
+    lastAskId = p.id;
+    $('ask-input').value = '';
+    if (p.kind === 'approve'){
+      $('ask-title').textContent = 'Please review the spec';
+      show('ask-q', false); show('ask-spec', true); $('ask-spec-text').textContent = p.text;
+      $('ask-hint').textContent = 'Approve it to start the build, or describe what to change and send it back.';
+      $('ask-send').textContent = 'Ask for changes'; show('ask-approve', true);
+    } else {
+      $('ask-title').textContent = 'The Manager has a question';
+      show('ask-q', true); $('ask-q').textContent = p.text; show('ask-spec', false);
+      $('ask-hint').textContent = 'Leave it empty and send to let the Manager assume.';
+      $('ask-send').textContent = 'Send answer'; show('ask-approve', false);
+    }
+    $('ask-input').focus();
+  }
+  // result
+  show('result', done);
+  if (done && s.result){
+    const r = s.result, ok = r.outcome === 'complete';
+    const b = $('result-banner'); b.className = 'alert ' + (ok ? 'ok' : 'warn');
+    b.textContent = ok ? 'Complete: the change is built and tested.' : 'Finished with a problem: ' + r.outcome;
+    $('result-stats').replaceChildren(stat('Tests', r.tests.passing + ' of ' + r.tests.total + ' passing'), stat('Commits', r.commits));
+    $('r-branch').textContent = r.branch; $('r-ws').textContent = r.workspace;
+    $('r-notes').replaceChildren(...r.notes.map(n => { const d = document.createElement('div'); d.className = 'alert info'; d.textContent = n; return d; }));
+    $('r-report').textContent = r.report || '(no report)';
+  }
+  const lg = $('log'), box = lg.parentElement, atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+  if (s.log.length) lg.textContent += (lg.textContent ? '\n' : '') + s.log.join('\n');
+  if (atEnd) box.scrollTop = box.scrollHeight;
+}
+function stat(l, v){
+  const d = document.createElement('div'); d.className = 'stat';
+  const a = document.createElement('div'); a.className = 'v'; a.textContent = v;
+  const b = document.createElement('div'); b.className = 'l'; b.textContent = l;
+  d.append(a, b); return d;
+}
+
+async function refresh(){
+  try {
+    const s = await api('/api/state');
+    if (s.error && !s.stage) return;
+    logLen = s.log_len;
+    render(s);
+  } catch (e) { /* server restarting: try again next tick */ }
+}
+async function act(path, body){
+  const d = await api(path, body);
+  if (d.stage){ logLen = Math.max(logLen, 0); await refresh(); }
+  return d;
+}
+
+$('go-repo').onclick = async () => {
+  const body = {url:$('url').value, action:document.querySelector('input[name=action]:checked').value,
+                token:$('token').value, username:$('uname').value};
+  const d = await act('/api/repo', body);
+  $('token').value = '';                       // never keep the token in the page
+  if (d.error) msg('repo-error', d.error);
+};
+$('save-key').onclick = async () => {
+  const d = await act('/api/model-key', {name:last.missing_keys[0], value:$('key-value').value});
+  $('key-value').value = '';
+  msg('problem-error', d.error);
+};
+$('go-run').onclick = async () => {
+  document.getElementById('log').textContent = ''; logLen = 0;
+  const d = await act('/api/start', {problem:$('problem').value, skip_questions:$('skip').checked});
+  msg('problem-error', d.error);
+};
+$('back-repo').onclick = () => act('/api/reset', {});
+$('again').onclick = async () => { $('log').textContent = ''; logLen = 0; lastAskId = 0; $('problem').value = ''; await act('/api/reset', {}); };
+$('ask-send').onclick = async () => {
+  const d = await act('/api/answer', {id:lastAskId, text:$('ask-input').value});
+  if (d.error) $('ask-hint').textContent = d.error;
+};
+$('ask-approve').onclick = async () => { await act('/api/answer', {id:lastAskId, text:'y'}); };
+
+refresh();
+timer = setInterval(refresh, 1200);
+</script>
+</body>
+</html>
