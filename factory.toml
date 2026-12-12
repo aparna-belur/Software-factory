@@ -26,8 +26,8 @@ require_approval = true     # the spec must be approved before DESIGN starts
 # Set git_url, command, or both. The push is never forced.
 [deploy]
 enabled = true
-git_url = "https://github.com/riddesh-107/testing-software-factory.git"                # e.g. "https://github.com/your-org/your-repo.git" or "git@github.com:your-org/your-repo.git"
-git_branch = ""             # branch to create/update on that repo; empty = factory/<run-id> (never touches main unless you say so)
+git_url = "https://github.com/riddesh-107/tankwise.git"                # e.g. "https://github.com/your-org/your-repo.git" or "git@github.com:your-org/your-repo.git"
+git_branch = "main"             # branch to create/update on that repo; empty = factory/<run-id> (never touches main unless you say so)
 git_token_env = ""          # https only: name of the variable in .env holding the token, e.g. "GIT_PUSH_TOKEN".
                             # Empty = use this machine's own git credentials / ssh key. Never put a token in the URL.
 git_username = "x-access-token"   # basic-auth user for the token (GitHub: x-access-token)

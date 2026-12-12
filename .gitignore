@@ -5,3 +5,7 @@ factory.local.toml
 runs/
 repos/
 __pycache__/
+
+# architecture and flow diagrams
+software-factory-architecture.drawio
+software-factory-flow-v2.drawio
