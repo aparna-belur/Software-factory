@@ -255,6 +255,8 @@ class LLM:
     def _call_http(self, m: dict, messages: list[dict]) -> tuple[str, int, int]:
         base = m["base_url"].rstrip("/")
         key = os.environ.get(m["api_key_env"], "") if m.get("api_key_env") else m.get("api_key", "")
+        if m.get("api_key_env") and not key:
+            raise _Fatal(f"{m['api_key_env']} is not set: add it to .env next to factory.toml (see .env.example)")
         body = {
             "model": m["model"],
             "messages": messages,
@@ -262,7 +264,9 @@ class LLM:
             "max_tokens": m.get("max_tokens", 2048),
         }
         body.update(m.get("extra_body", {}))
-        headers = {"Content-Type": "application/json"}
+        # Some gateways (Groq sits behind Cloudflare) reject urllib's default "Python-urllib" agent with 403 / 1010
+        headers = {"Content-Type": "application/json", "Accept": "application/json",
+                   "User-Agent": "software-factory/1.0"}
         if key:
             headers["Authorization"] = f"Bearer {key}"
         req = urllib.request.Request(f"{base}/chat/completions", data=json.dumps(body).encode("utf-8"),

@@ -1,6 +1,6 @@
 # Software factory
 
-Requirement in, tested (and optionally deployed) change out, in five phases. Only the first phase involves a person; everything after the spec is approved is automatic. Agents run on **free/open models** (no Claude at run time), and script checks decide what may move forward. Python 3.11+ and git only; no pip installs.
+Requirement in, tested (and optionally deployed) change out, in five phases. Only the first phase involves a person; everything after the spec is approved is automatic. Agents run on **free/open models** served by Groq by default (no Claude at run time), and script checks decide what may move forward. Python 3.11+ and git only; no pip installs.
 
 ```
 problem.md + repo
@@ -38,17 +38,15 @@ python -m unittest discover -s tests                   # the factory's own 42 te
 ## Configure (`factory.toml`)
 One model is enough. Set `roles.<agent>` to a list: first is primary, the rest are fallbacks used on rate limits/outages. Use a different model for the Reviewer than the Builder when you can. Token budget, time cap, retries and step limits are in `[run]`; the requirements conversation in `[requirements]`; the deploy command in `[deploy]`. Set `price_in` / `price_out` (USD per 1M tokens) on each model so the log and report show real cost.
 
-**Databricks AI Gateway** (set up by default). Copy `.env.example` to `.env` next to `factory.toml` and fill it in (it is git-ignored):
+**Groq** (set up by default). Copy `.env.example` to `.env` next to `factory.toml` and add your key (it is git-ignored):
 ```dotenv
-DATABRICKS_HOST=https://adb-xxxxxxxxxxxx.azuredatabricks.net
-DATABRICKS_CLIENT_ID=...
-DATABRICKS_CLIENT_SECRET=...
+GROQ_API_KEY=gsk_...
 ```
-The factory exchanges the service principal's ID and secret for a short-lived token at `<host>/oidc/v1/token`, renews it before it expires, and sends every model call to the same gateway address, `<host>/ai-gateway/mlflow/v1` (set `[databricks] gateway_url` if your gateway has its own URL). Only the model name changes per model. Add a `[models.<name>]` block for each gateway model you want and choose per agent in `[roles]`. Then:
+Groq uses the OpenAI chat protocol, so its models are plain `provider = "openai_compat"` blocks with `base_url = "https://api.groq.com/openai/v1"` and `api_key_env = "GROQ_API_KEY"`. `factory.toml` defines `groq_gptoss` (`openai/gpt-oss-120b`) and `groq_qwen` (`qwen/qwen3.8-27b`); the Reviewer uses a different model from the Builder, and each role lists the other as its fallback. Check the model ids against https://console.groq.com/docs/models and change them if Groq has renamed them. Free-tier Groq has per-minute token limits: a 429 is retried with backoff, then the fallback model is tried. Then:
 ```powershell
-python run.py doctor        # logs in, calls every model once, prints which agent uses which model
+python run.py doctor        # calls every model once, prints which agent uses which model
 ```
-A personal access token also works: `DATABRICKS_TOKEN=dapi...` in `.env` and `auth = "token"`. Model Serving endpoints instead of the gateway: `api = "serving"`. Agents never see any `DATABRICKS_*` variable in the commands they run. Other OpenAI-compatible endpoints (Ollama, OpenRouter, Groq) use `provider = "openai_compat"` with `base_url` and `api_key_env`. No Claude models at run time (Buildathon rule).
+**Other providers.** Any OpenAI-compatible endpoint (Ollama, OpenRouter) uses the same `openai_compat` block with its own `base_url` and `api_key_env`; add it to `factory.toml` and list it in `[roles]`. The Databricks AI Gateway / Model Serving client (`provider = "databricks"`, OAuth service principal or personal access token) is still in `factory/llm.py` but no longer configured by default. Agents never see any `GROQ_*`, `DATABRICKS_*` or other key/token variable in the commands they run. No Claude models at run time (Buildathon rule).
 
 ## Where the rules live (every rule: what, where written, who checks)
 | Rule | Written in | Checked by |

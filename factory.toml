@@ -1,6 +1,7 @@
 # Factory config: the one file that controls the factory.
-# Models: Databricks (Model Serving or AI Gateway) is set up below; any OpenAI-compatible endpoint also works.
-# Tokens and keys never go in this file: use environment variables or factory.local.toml (git-ignored).
+# Models: Groq (below). Ollama and any other OpenAI-compatible endpoint also work: define a
+# [models.<name>] block and point the roles at it.
+# Tokens and keys never go in this file: use environment variables (.env) or factory.local.toml (git-ignored).
 # Check it with:  python run.py doctor
 
 [run]
@@ -29,44 +30,41 @@ healthcheck_timeout_sec = 60
 timeout_sec = 600
 only_if_tests_pass = true   # never deploy when the TEST phase failed
 
-# ---- Databricks connection -------------------------------------------------------------------
-# Credentials come from a .env file next to this one (git-ignored; copy .env.example), never from here:
-#   DATABRICKS_HOST=https://adb-xxxxxxxxxxxx.azuredatabricks.net
-#   DATABRICKS_CLIENT_ID=...          service principal (OAuth): the factory exchanges these for a
-#   DATABRICKS_CLIENT_SECRET=...      short-lived token at <host>/oidc/v1/token and renews it itself
-#   (or DATABRICKS_TOKEN=dapi... for a personal access token instead)
-# Every model below goes through the same AI Gateway address; only the model name changes.
-# Check everything with:  python run.py doctor
-[databricks]
-api = "gateway"             # "gateway": <host>/ai-gateway/mlflow/v1   (Unity AI Gateway, any model it offers)
-                            # "serving": <host>/serving-endpoints      (Model Serving endpoints)
-# gateway_url = "https://<your-ai-gateway-url>"   # only if your gateway has its own URL, not <host>/ai-gateway
-auth = "oauth"              # "oauth": DATABRICKS_CLIENT_ID + DATABRICKS_CLIENT_SECRET   "token": DATABRICKS_TOKEN
-oauth_scope = "ai-gateway"
-
 # ---- models ------------------------------------------------------------------------------------
-# One block per model. `model` is the model name exactly as your AI Gateway lists it (the names below
-# are examples: replace them with what your gateway offers). Add as many blocks as you like and
-# pick per agent in the roles section at the end. Buildathon rule: no Claude models at run time.
-# price_in / price_out: USD per 1 million tokens, from your Databricks pricing. They are only used to
-# fill the cost columns in the log and report; 0 shows $0.00.
+# One block per model. Add as many as you like and pick per agent in the [roles] section at the end.
+# Buildathon rule: no Claude models at run time.
+# price_in / price_out: USD per 1 million tokens. They are only used to fill the cost columns in the
+# log and report; 0 shows $0.00.
 
-[models.dbx_oss20b]
-provider = "databricks"
-model = "system.ai.gpt-oss-120b"   # gpt-oss-20b through the AI Gateway (available on Free Edition)
+# ---- Groq ----------------------------------------------------------------------------
+# Put your key in .env next to this file:  GROQ_API_KEY=gsk_...   (create one at https://console.groq.com/keys)
+# Groq speaks the OpenAI chat protocol, so it uses provider = "openai_compat". `model` is the id exactly as
+# https://console.groq.com/docs/models lists it; the ids below are examples, replace them if Groq renames them.
+# Free-tier Groq has per-minute token limits: HTTP 429 is retried with backoff, and a role's fallback model
+# (second name in [roles]) is tried if a model keeps failing.
+# Set price_in / price_out from Groq's pricing page if you want real cost in the report.
+
+[models.groq_gptoss]
+provider = "openai_compat"
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+model = "openai/gpt-oss-120b"
 temperature = 0.2
 max_tokens = 4096
-timeout_sec = 300
+timeout_sec = 120
 price_in = 0.0
 price_out = 0.0
 
-# Another model, for example as a fallback (list it second in an agent's line below):
-# [models.dbx_other]
-# provider = "databricks"
-# model = "<another model name from the gateway>"
-# max_tokens = 4096
-#
-# One model through Model Serving instead of the gateway: add  api = "serving"  to its block.
+[models.groq_qwen]
+provider = "openai_compat"
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+model = "qwen/qwen3.8-27b"
+temperature = 0.2
+max_tokens = 4096
+timeout_sec = 120
+price_in = 0.0
+price_out = 0.0
 
 # Local model on this computer (Ollama), kept as an alternative: ollama pull qwen2.5-coder:14b
 [models.local]
@@ -91,10 +89,10 @@ price_out = 0.0
 # ---- which agent uses which model -----------------------------------------------------------
 # A list per agent: the first is used; the next ones only if it fails (rate limit, outage).
 # Every model call is logged with its agent, phase, model, provider, tokens and price.
-# Every agent uses gpt-oss-20b. To add a fallback later, list a second model after it.
+# The Reviewer uses a different model from the Builder so it is not marking its own homework.
 [roles]
-manager   = ["dbx_oss20b"]   # REQUIREMENTS: questions + spec
-architect = ["dbx_oss20b"]   # DESIGN: approach + tasks with depends_on
-tester    = ["dbx_oss20b"]   # DESIGN: tests written from the spec, before code
-builder   = ["dbx_oss20b"]   # DEVELOP: writes the code
-reviewer  = ["dbx_oss20b"]   # DEVELOP: reviews each diff
+manager   = ["groq_gptoss", "groq_qwen"]   # REQUIREMENTS: questions + spec
+architect = ["groq_gptoss", "groq_qwen"]   # DESIGN: approach + tasks with depends_on
+tester    = ["groq_gptoss", "groq_qwen"]   # DESIGN: tests written from the spec, before code
+builder   = ["groq_gptoss", "groq_qwen"]   # DEVELOP: writes the code
+reviewer  = ["groq_qwen", "groq_gptoss"]   # DEVELOP: reviews each diff
