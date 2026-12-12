@@ -43,6 +43,14 @@ class _Fatal(Exception):
     pass
 
 
+class _RateLimited(_Transient):
+    """HTTP 429. `wait` is how long the server says to wait (seconds), 0 if it did not say."""
+
+    def __init__(self, msg: str, wait: float = 0.0):
+        super().__init__(msg)
+        self.wait = wait
+
+
 _THINK = re.compile(r"<think>.*?</think>", re.S)
 
 
@@ -92,6 +100,23 @@ def _from_tool_calls(msg: dict) -> str:
     return ""
 
 
+def _rate_limited(msg: str, retry_after: str | None) -> Exception:
+    """Build the error for an HTTP 429: how long to wait, or a hard failure if waiting cannot help."""
+    m = re.search(r"Limit (\d+), Used \d+, Requested (\d+)", msg)
+    if m and int(m.group(2)) > int(m.group(1)):   # one request bigger than the per-minute allowance
+        return _Fatal(f"{msg[:200]}  (a single request is larger than the per-minute limit: waiting cannot help)")
+    wait = 0.0
+    try:
+        wait = float(retry_after) if retry_after else 0.0
+    except ValueError:
+        pass
+    if not wait:
+        t = re.search(r"try again in ([\d.]+)\s*(ms|s)\b", msg)
+        if t:
+            wait = float(t.group(1)) / (1000 if t.group(2) == "ms" else 1)
+    return _RateLimited(msg, wait)
+
+
 def _https(url: str) -> str:
     url = url.strip()
     return url if url.startswith(("http://", "https://")) else "https://" + url
@@ -109,16 +134,32 @@ class LLM:
         if self.log.total_tokens() > self.cfg.get("token_budget"):
             raise BudgetExceeded(f"token budget {self.cfg.get('token_budget')} exceeded")
         errors: list[str] = []
+        max_limited = self.cfg.get("llm_rate_limit_retries")
         for name in self.cfg.roles[role]:
             m = self.cfg.models[name]
-            for attempt in range(self.cfg.get("llm_retries") + 1):
+            attempt = limited = 0
+            while attempt <= self.cfg.get("llm_retries"):
                 t0 = time.time()
                 try:
                     text, tin, tout = self._call(name, m, role, messages)
+                except _RateLimited as e:
+                    # Not a failure of the model: it just wants us to slow down. Wait as long as it asks
+                    # and stay on this model (switching would change who answers mid-session).
+                    limited += 1
+                    if limited > max_limited:
+                        errors.append(f"{name}: still rate limited after {max_limited} waits: {e}")
+                        self.log.event("llm_fail", role=role, model=name, error=str(e)[:300])
+                        break
+                    wait = min(max(e.wait + 1, self.cfg.get("llm_backoff_sec")), self.cfg.get("llm_rate_limit_max_wait_sec"))
+                    self.log.event("llm_rate_limited", role=role, model=name, wait_sec=round(wait, 1),
+                                   n=limited, error=str(e)[:200])
+                    time.sleep(wait)
+                    continue
                 except _Transient as e:
                     errors.append(f"{name}: {e}")
                     self.log.event("llm_retry", role=role, model=name, attempt=attempt, error=str(e)[:300])
                     time.sleep(min(self.cfg.get("llm_backoff_sec") * (2 ** attempt), 30))
+                    attempt += 1
                     continue
                 except _Fatal as e:
                     errors.append(f"{name}: {e}")
@@ -253,6 +294,10 @@ class LLM:
         return text, tin, estimate_tokens(text)
 
     def _call_http(self, m: dict, messages: list[dict]) -> tuple[str, int, int]:
+        if not m.get("base_url") or not m.get("model"):
+            missing = [f"{k} (set {m[k + '_env']} in .env)" if m.get(k + "_env") else f"{k} (set it in factory.toml)"
+                       for k in ("base_url", "model") if not m.get(k)]
+            raise _Fatal("model settings missing: " + ", ".join(missing))
         base = m["base_url"].rstrip("/")
         key = os.environ.get(m["api_key_env"], "") if m.get("api_key_env") else m.get("api_key", "")
         if m.get("api_key_env") and not key:
@@ -276,7 +321,9 @@ class LLM:
                 data = json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             snippet = e.read().decode("utf-8", "replace")[:300]
-            if e.code in (408, 409, 425, 429) or e.code >= 500:
+            if e.code == 429:
+                raise _rate_limited(f"HTTP 429: {snippet}", e.headers.get("Retry-After") if e.headers else None)
+            if e.code in (408, 409, 425) or e.code >= 500:
                 raise _Transient(f"HTTP {e.code}: {snippet}")
             raise _Fatal(f"HTTP {e.code}: {snippet}")
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as e:

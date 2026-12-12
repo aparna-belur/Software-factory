@@ -1,5 +1,5 @@
 # Factory config: the one file that controls the factory.
-# Models: Groq (below). Ollama and any other OpenAI-compatible endpoint also work: define a
+# Models: a planner/developer model from .env, plus Groq (below). Ollama and any other OpenAI-compatible endpoint also work: define a
 # [models.<name>] block and point the roles at it.
 # Tokens and keys never go in this file: use environment variables (.env) or factory.local.toml (git-ignored).
 # Check it with:  python run.py doctor
@@ -21,9 +21,16 @@ max_rounds = 3              # question rounds (and change-request rounds at appr
 max_questions = 5           # questions per round
 require_approval = true     # the spec must be approved before DESIGN starts
 
-# ---- phase 5: DEPLOY (a plain script step; skipped unless enabled) -------------------------------
+# ---- phase 5: DEPLOY (a plain script step; skipped unless enabled, and only if the TEST phase passed) --
+# Order: 1. push the finished branch to git_url   2. run `command`   3. poll healthcheck_url.
+# Set git_url, command, or both. The push is never forced.
 [deploy]
-enabled = false
+enabled = true
+git_url = "https://github.com/riddesh-107/testing-software-factory.git"                # e.g. "https://github.com/your-org/your-repo.git" or "git@github.com:your-org/your-repo.git"
+git_branch = ""             # branch to create/update on that repo; empty = factory/<run-id> (never touches main unless you say so)
+git_token_env = ""          # https only: name of the variable in .env holding the token, e.g. "GIT_PUSH_TOKEN".
+                            # Empty = use this machine's own git credentials / ssh key. Never put a token in the URL.
+git_username = "x-access-token"   # basic-auth user for the token (GitHub: x-access-token)
 command = ""                # runs in the workspace, e.g. "docker compose up -d --build"
 healthcheck_url = ""        # optional, e.g. "http://localhost:8080/health"
 healthcheck_timeout_sec = 60
@@ -66,6 +73,20 @@ timeout_sec = 120
 price_in = 0.0
 price_out = 0.0
 
+# ---- Planner and developer model (another provider) ----------------------------------------------
+# Address, model id and key come from .env (BASE_URL, MODEL, TOKEN), so nothing sensitive is written here.
+# Any OpenAI-compatible endpoint works: the factory calls <BASE_URL>/chat/completions.
+[models.planner]
+provider = "openai_compat"
+base_url_env = "BASE_URL"
+model_env = "MODEL"
+api_key_env = "TOKEN"
+temperature = 0.2
+max_tokens = 4096
+timeout_sec = 300
+price_in = 0.0
+price_out = 0.0
+
 # Local model on this computer (Ollama), kept as an alternative: ollama pull qwen2.5-coder:14b
 [models.local]
 provider = "openai_compat"
@@ -87,12 +108,16 @@ price_out = 0.0
 # max_tokens = 2048
 
 # ---- which agent uses which model -----------------------------------------------------------
-# A list per agent: the first is used; the next ones only if it fails (rate limit, outage).
+# A list per agent: the first is used; later ones only if it keeps failing (outage, bad key). A rate limit
+# (HTTP 429) is NOT a failure: the factory waits as long as the provider asks and stays on the same model.
 # Every model call is logged with its agent, phase, model, provider, tokens and price.
-# The Reviewer uses a different model from the Builder so it is not marking its own homework.
+# Design and development (Architect, Tester, Builder) use the `planner` model: they send the most tokens, and
+# Groq's free-tier per-minute limit made them pause for minutes. Manager (short chat with you) and Reviewer
+# (one small diff per task) use Qwen on Groq, so the Reviewer still never shares a model with the Builder.
+# Each agent has one model on purpose; add a second name to a list to allow a fallback.
 [roles]
-manager   = ["groq_gptoss", "groq_qwen"]   # REQUIREMENTS: questions + spec
-architect = ["groq_gptoss", "groq_qwen"]   # DESIGN: approach + tasks with depends_on
-tester    = ["groq_gptoss", "groq_qwen"]   # DESIGN: tests written from the spec, before code
-builder   = ["groq_gptoss", "groq_qwen"]   # DEVELOP: writes the code
-reviewer  = ["groq_qwen", "groq_gptoss"]   # DEVELOP: reviews each diff
+manager   = ["groq_qwen"]   # REQUIREMENTS: questions + spec
+architect = ["planner"]     # DESIGN: approach + tasks with depends_on
+tester    = ["planner"]     # DESIGN: tests written from the spec, before code
+builder   = ["planner"]     # DEVELOP: writes the code
+reviewer  = ["groq_qwen"]   # DEVELOP: reviews each diff

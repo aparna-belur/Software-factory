@@ -24,6 +24,8 @@ DEFAULT_RUN = {
     "history_keep_full": 6,         # newest messages kept in full; older ones are trimmed
     "llm_retries": 3,
     "llm_backoff_sec": 2,
+    "llm_rate_limit_retries": 12,   # HTTP 429 waits per model before giving up on it (each waits as long as the server asks)
+    "llm_rate_limit_max_wait_sec": 90,  # longest single wait for a rate limit
 }
 
 DEFAULT_REQUIREMENTS = {
@@ -35,6 +37,10 @@ DEFAULT_REQUIREMENTS = {
 
 DEFAULT_DEPLOY = {
     "enabled": False,               # off by default; the factory never deploys unless told to
+    "git_url": "",                  # push the finished branch here (https or ssh git URL); empty = no push
+    "git_branch": "",               # branch name to create/update on the remote; empty = the factory/<run-id> branch
+    "git_token_env": "",            # name of the env var (in .env) holding an https token; empty = machine credentials
+    "git_username": "x-access-token",  # basic-auth user for the token (GitHub: x-access-token; Azure DevOps: any)
     "command": "",                  # run in the workspace, e.g. "docker compose up -d --build"
     "healthcheck_url": "",          # optional: polled until it answers 2xx
     "healthcheck_timeout_sec": 60,
@@ -48,6 +54,8 @@ class Config:
         self.base_dir = Path(base_dir)
         self.run = {**DEFAULT_RUN, **data.get("run", {})}
         self.models: dict = data.get("models", {})
+        for m in self.models.values():
+            self._from_env(m)
         self.roles: dict = dict(data.get("roles", {}))
         self.requirements = {**DEFAULT_REQUIREMENTS, **data.get("requirements", {})}
         self.deploy = {**DEFAULT_DEPLOY, **data.get("deploy", {})}
@@ -77,6 +85,15 @@ class Config:
                 raise ValueError(f"config: model '{name}': api must be 'serving' or 'gateway'")
         if self.requirements["mode"] not in ("interactive", "auto"):
             raise ValueError("config: [requirements] mode must be 'interactive' or 'auto'")
+
+    @staticmethod
+    def _from_env(m: dict) -> None:
+        """`base_url_env` / `model_env` name environment variables (usually set in .env) that supply the
+        address and model id, so they need not be written in the committed config file."""
+        for key in ("base_url", "model"):
+            var = (m.get(f"{key}_env") or "").strip()
+            if var and os.environ.get(var, "").strip():
+                m[key] = os.environ[var].strip()
 
     def get(self, key: str):
         return self.run[key]

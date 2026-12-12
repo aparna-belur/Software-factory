@@ -14,7 +14,8 @@ problem.md + repo
                   fail -> feedback -> retry (max_attempts_per_task) -> else "stuck"
                   a task whose dependency is stuck is skipped (no tokens spent)
   4 TEST          all checks again, all tests blocking (hidden included), up to max_final_fix_rounds fix rounds
-  5 DEPLOY        [deploy] command + optional health check; skipped unless enabled -> deploy.log
+  5 DEPLOY        push the branch to [deploy] git_url, then optional command + health check;
+                  skipped unless enabled and TEST passed -> deploy.log
   REPORT          status.md, report.md, summary.json, events.jsonl (every event carries its phase; every model
                   call carries role, model, provider, tokens, price per 1M tokens and cost)
 ```
@@ -36,7 +37,7 @@ python -m unittest discover -s tests                   # the factory's own 42 te
 **Windows:** keep `--runs-dir` short. Paths over 260 characters make file writes fail.
 
 ## Configure (`factory.toml`)
-One model is enough. Set `roles.<agent>` to a list: first is primary, the rest are fallbacks used on rate limits/outages. Use a different model for the Reviewer than the Builder when you can. Token budget, time cap, retries and step limits are in `[run]`; the requirements conversation in `[requirements]`; the deploy command in `[deploy]`. Set `price_in` / `price_out` (USD per 1M tokens) on each model so the log and report show real cost.
+One model is enough. Set `roles.<agent>` to a list: first is primary, the rest are fallbacks used on rate limits/outages. Use a different model for the Reviewer than the Builder when you can. Token budget, time cap, retries and step limits are in `[run]`; the requirements conversation in `[requirements]`; the deploy step in `[deploy]`. Set `price_in` / `price_out` (USD per 1M tokens) on each model so the log and report show real cost.
 
 **Groq** (set up by default). Copy `.env.example` to `.env` next to `factory.toml` and add your key (it is git-ignored):
 ```dotenv
@@ -47,6 +48,20 @@ Groq uses the OpenAI chat protocol, so its models are plain `provider = "openai_
 python run.py doctor        # calls every model once, prints which agent uses which model
 ```
 **Other providers.** Any OpenAI-compatible endpoint (Ollama, OpenRouter) uses the same `openai_compat` block with its own `base_url` and `api_key_env`; add it to `factory.toml` and list it in `[roles]`. The Databricks AI Gateway / Model Serving client (`provider = "databricks"`, OAuth service principal or personal access token) is still in `factory/llm.py` but no longer configured by default. Agents never see any `GROQ_*`, `DATABRICKS_*` or other key/token variable in the commands they run. No Claude models at run time (Buildathon rule).
+
+## Push the result to your git repo (deploy phase)
+Each run works in its own copy (`runs/<id>/workspace`, branch `factory/<id>`); the repo you pass in is never changed. To have the factory publish the result when everything passes, fill in `[deploy]` in `factory.toml`:
+```toml
+[deploy]
+enabled = true
+git_url = "https://github.com/your-org/your-repo.git"   # or git@github.com:your-org/your-repo.git
+git_branch = ""                  # empty = factory/<run-id>; set a name to reuse one branch
+git_token_env = "GIT_PUSH_TOKEN" # https only; the token itself goes in .env, never in the URL
+```
+```dotenv
+GIT_PUSH_TOKEN=...
+```
+or run with `--deploy` after setting `git_url`. With an ssh URL, or if your machine is already logged in to git, leave `git_token_env` empty. The push only happens if the TEST phase passed, goes to `git_branch` (default: the run's own branch, so `main` is never touched unless you name it), and is never forced; a rejected push shows up as a failed deploy in `deploy.log` and `report.md`. The token is passed through git's environment and masked in logs. The hidden tests are committed only after deploy, so they are not part of what is pushed. Then open a pull request from that branch.
 
 ## Where the rules live (every rule: what, where written, who checks)
 | Rule | Written in | Checked by |
@@ -69,6 +84,6 @@ Free models cost $0, so the number to watch is tokens. Savers built in: one-line
 - Node/Java/Go test detection is heuristic and only unit-tested for Python. Run the factory once on a sample repo of each stack you expect.
 - The command sandbox is a deny-list, not isolation. Run the factory in a container/VM/devlab box for anything untrusted.
 - Potato skill covers the auth pages only; the Employee Data API docs were not read.
-- Deploy is a configured command plus a health check, not a full pipeline: no rollback, no environments. It is off by default.
+- Deploy is a git push plus an optional command and health check, not a full pipeline: no rollback, no environments, no pull request (it pushes a branch). It is off by default. The push is never forced.
 - Requirements can only change before the spec is approved; a change request in the middle of a run is not supported yet.
 - A new (empty) repo has no test command, so the test checks are skipped; the Architect does not pick a stack yet.

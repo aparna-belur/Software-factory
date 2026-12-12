@@ -2,12 +2,14 @@
 
   REQUIREMENTS  Manager (model) + a person. The only phase that takes human input: the Manager asks
                 questions in the terminal, drafts a spec, and the person approves it (or asks for changes).
-  DESIGN        Architect (model) turns the approved spec into an approach and <=7 tasks with depends_on;
+  DESIGN        Architect (model) turns the approved spec into <=7 tasks with depends_on (a plan, nothing else);
                 the Tester (model) then writes visible + hidden tests from the spec, before any code exists.
+                It cannot run or edit code; the factory runs the tests after the Builder is done.
   DEVELOP       per task, in order: Builder -> checks -> Reviewer -> commit. A task whose dependency got
                 stuck is skipped without spending tokens.
   TEST          every check again with all tests blocking (hidden tests included), plus fix rounds.
-  DEPLOY        the command from factory.toml [deploy] + optional health check. Off by default.
+  DEPLOY        push the branch to the git repo in factory.toml [deploy] git_url, then the optional
+                command + health check. Off by default.
 
 After the spec is approved nothing waits for a person; progress goes to status.md and events.jsonl.
 
@@ -307,7 +309,7 @@ class Pipeline:
             self.log.event("design_invalid", attempt=attempt, why=why)
         if not plan:
             self.notes.append("The Architect did not produce a valid design; fell back to a single task.")
-            plan = {"summary": "fallback single task", "approach": "", "components": [],
+            plan = {"interface": "",
                     "tasks": [{"id": 1, "title": "Implement the requirement", "description": self.problem[:700],
                                "skills": [], "files": [], "depends_on": []}], "needs_ui": False}
         plan["acceptance"] = self.spec.get("acceptance", [])
@@ -324,12 +326,9 @@ class Pipeline:
         self._write_tests()
 
     def _design_md(self, plan: dict) -> str:
-        lines = ["# Design", "", plan.get("summary", ""), "", "## Approach", plan.get("approach") or "(none given)", ""]
-        if plan.get("components"):
-            lines.append("## Components")
-            lines += [f"- **{c['name']}**: {c['responsibility']}" + (f" ({', '.join(c['files'])})" if c["files"] else "")
-                      for c in plan["components"]]
-            lines.append("")
+        lines = ["# Plan", ""]
+        if plan.get("interface"):
+            lines += ["## Interface", plan["interface"], ""]
         lines.append("## Tasks")
         for t in plan["tasks"]:
             dep = f" (after {', '.join(map(str, t['depends_on']))})" if t["depends_on"] else ""
@@ -342,14 +341,22 @@ class Pipeline:
         cmd_h = intake.factory_test_command(self.info, "hidden") or "(none)"
         self.state.set(station="test-design", task_title="writing tests from the spec")
         user = (f"REQUIREMENT:\n{self.requirement_text()}\n\nACCEPTANCE:\n" + "\n".join(f"- {a}" for a in self.plan["acceptance"])
-                + (f"\n\nDESIGN (use this public interface):\n{truncate(self.plan.get('approach', ''), 1500)}"
-                   if self.plan.get("approach") else "")
+                + (f"\n\nINTERFACE (use these names):\n{truncate(self.plan['interface'], 800)}"
+                   if self.plan.get("interface") else "")
                 + f"\n\nTEST FRAMEWORK: {self.info.get('test_hint') or 'unknown - follow the repo'}"
                 + f"\nThe factory runs your tests with:\n  visible: {cmd_v}\n  hidden:  {cmd_h}"
                 + f"\n\nREPO SUMMARY:\n{truncate(self.repo_summary, 1800)}")
         res = self._agent("tester", self._tools("tester"), user)
         if not res.ok:
             self.notes.append(f"Tester ended early: {res.reason}")
+        bad = self._test_syntax_errors()
+        if bad:  # the Tester cannot run its files, so the factory checks they at least parse
+            self.log.event("tests_invalid", errors=bad)
+            self._agent("tester", self._tools("tester"),
+                        user + "\n\nYOUR TEST FILES HAVE SYNTAX ERRORS. Rewrite only these files, correctly:\n" + "\n".join(bad))
+            for rel in {e.split(":", 1)[0] for e in self._test_syntax_errors()}:
+                (self.ws / rel).unlink(missing_ok=True)   # a broken test file would block the Builder forever
+                self.notes.append(f"Removed {rel}: it still had syntax errors after one rewrite.")
         hidden = self.ws / HIDDEN
         if hidden.is_dir():
             dst = self.stash / "hidden"
@@ -360,6 +367,17 @@ class Pipeline:
             self.state.set(commits=self.state.commits + 1)
         if not (self.ws / VISIBLE).is_dir() and not (self.stash / "hidden").is_dir():
             self.notes.append("The Tester wrote no tests; only the repo's own tests and rules guard this run.")
+
+    def _test_syntax_errors(self) -> list[str]:
+        """Python test files that do not parse, as 'path:line: message' (other languages are not checked)."""
+        errs = []
+        for d in (VISIBLE, HIDDEN):
+            for f in sorted((self.ws / d).rglob("*.py")) if (self.ws / d).is_dir() else []:
+                try:
+                    compile(f.read_text(encoding="utf-8", errors="replace"), str(f), "exec")
+                except SyntaxError as e:
+                    errs.append(f"{f.relative_to(self.ws).as_posix()}:{e.lineno}: {e.msg}")
+        return errs
 
     # ---------------------------------------- DEVELOP -----------------------------------------------
     def _build_all(self) -> None:
@@ -420,7 +438,7 @@ class Pipeline:
     # ---------------------------------------- DEPLOY ------------------------------------------------
     def _deploy(self, tests_passed: bool) -> DeployResult:
         self.state.set(station="deploy", task_title="deploying")
-        res = run_deploy(self.cfg.deploy, self.ws, self.run_dir / "deploy.log", tests_passed)
+        res = run_deploy(self.cfg.deploy, self.ws, self.run_dir / "deploy.log", tests_passed, self.branch)
         self.log.event("deploy", status=res.status, detail=res.detail)
         self.say(f"  deploy {res.status}: {res.detail}")
         if res.status == "failed":
@@ -433,7 +451,8 @@ class Pipeline:
         for attempt in range(1, n + 1):
             self._check_time()
             self.state.set(station="build")
-            bres = self._agent("builder", self._tools("builder"), self._builder_msg(task, feedback))
+            bres = self._agent("builder", self._tools("builder"), self._builder_msg(task, feedback),
+                               only_skills=task.get("skills") or [])
             early = f"(your previous session ended early: {bres.reason})\n" if not bres.ok else ""
             self.state.set(station="test")
             results = self.checker.run_all(final=final)
@@ -507,17 +526,20 @@ class Pipeline:
             "manager": {},
             "architect": {},
             "reviewer": {},
-            "tester": {"can_write": True, "write_prefixes": [VISIBLE, HIDDEN], "can_run": True},
+            "tester": {"can_write": True, "write_prefixes": [VISIBLE, HIDDEN]},   # cannot run or edit code
             "builder": {"can_write": True, "deny_write": (VISIBLE, HIDDEN), "can_run": True},
         }[role]
         return Tools(self.ws, role, self.cfg, self.skills, **kw)
 
-    def _agent(self, role: str, tools: Tools, user: str) -> AgentResult:
+    def _agent(self, role: str, tools: Tools, user: str, only_skills: list[str] | None = None) -> AgentResult:
+        """only_skills: show just these skills (the Builder gets only the ones its task is tagged with)."""
+        skills_block = ("# Skills (one line each; call load_skill to read one)\n" + self.skills.index(only_skills)
+                        if only_skills is None or only_skills else "")
         system = "\n\n".join(filter(None, [
             (self.root / "prompts" / f"{role}.md").read_text(encoding="utf-8"),
             "# Factory rules\n" + self.agents_md,
             ("# Repo instructions\n" + self.repo_rules) if self.repo_rules else "",
-            "# Skills (one line each; call load_skill to read one)\n" + self.skills.index(),
+            skills_block,
             "# Tools\n" + tools.docs()
             + "\n\nAnswer in plain text: every reply is exactly one JSON object as shown above. "
               "Do not use native function or tool calling; the factory reads only the text of your reply.",
@@ -548,11 +570,8 @@ class Pipeline:
             clean.append({"id": i, "title": str(t["title"])[:80], "description": str(t.get("description", ""))[:900],
                           "skills": [s for s in (t.get("skills") or []) if s in self.skills.items],
                           "files": [str(f) for f in (t.get("files") or [])][:8], "depends_on": sorted(set(deps))})
-        comps = [{"name": str(c.get("name", ""))[:60], "responsibility": str(c.get("responsibility", ""))[:300],
-                  "files": [str(f) for f in (c.get("files") or [])][:8]}
-                 for c in (d.get("components") or []) if isinstance(c, dict) and c.get("name")][:10]
-        return {"summary": str(d.get("summary", ""))[:400], "approach": str(d.get("approach", ""))[:1500],
-                "components": comps, "tasks": clean, "needs_ui": bool(d.get("needs_ui"))}, ""
+        return {"interface": str(d.get("interface") or "")[:800], "tasks": clean,
+                "needs_ui": bool(d.get("needs_ui"))}, ""
 
     def _update_tests(self, results) -> None:
         p, t = Checker.test_counts(results)
@@ -605,7 +624,7 @@ class Pipeline:
         if self.spec_md:
             lines += [self.spec_md.replace("\n## ", "\n### ").replace("# Requirements spec", "## Agreed spec", 1), ""]
         if self.plan:
-            lines += ["## Design", self.plan.get("summary", ""), "", self.plan.get("approach", ""), ""]
+            lines += ["## Plan", self.plan.get("interface") or "(interface as named in the spec)", ""]
         lines.append("## Tasks")
         for t in s["tasks"]:
             lines.append(f"- [{t['status']}] {t['id']}: {t['title']} (attempts: {t['attempts']})"

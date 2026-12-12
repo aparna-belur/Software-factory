@@ -24,6 +24,75 @@ def make_cfg():
     return Config({"models": {"m": {"provider": "scripted", "script": "x.json"}}}, ROOT)
 
 
+class ModelFromEnvTests(unittest.TestCase):
+    """A model block can take its address and model id from environment variables (.env)."""
+
+    def setUp(self):
+        for k, v in (("T_BASE", "https://example.test/v1"), ("T_MODEL", "my-model")):
+            os.environ[k] = v
+            self.addCleanup(os.environ.pop, k, None)
+
+    def test_base_url_and_model_come_from_the_environment(self):
+        cfg = Config({"models": {"p": {"provider": "openai_compat", "base_url_env": "T_BASE", "model_env": "T_MODEL",
+                                       "api_key_env": "T_KEY"}}}, ROOT)
+        self.assertEqual(cfg.models["p"]["base_url"], "https://example.test/v1")
+        self.assertEqual(cfg.models["p"]["model"], "my-model")
+
+    def test_unset_variables_give_a_clear_error_not_a_crash(self):
+        from factory.llm import LLM, _Fatal
+        cfg = Config({"models": {"p": {"provider": "openai_compat", "base_url_env": "T_NOPE", "model_env": "T_NOPE2"}}}, ROOT)
+        llm = LLM(cfg, RunLog(Path(tempfile.mkdtemp(prefix="fe"))))
+        with self.assertRaises(_Fatal) as ctx:
+            llm._call_http(cfg.models["p"], [{"role": "user", "content": "hi"}])
+        self.assertIn("T_NOPE", str(ctx.exception))
+
+
+class RateLimitTests(unittest.TestCase):
+    """HTTP 429 means wait and stay on the same model; it must not fall over to another one."""
+
+    def make(self, outcomes):
+        from factory import llm as llm_mod
+        cfg = Config({"run": {"llm_backoff_sec": 0, "llm_rate_limit_max_wait_sec": 0, "llm_rate_limit_retries": 3},
+                      "models": {"a": {"provider": "openai_compat", "base_url": "http://x", "model": "ma"},
+                                 "b": {"provider": "openai_compat", "base_url": "http://x", "model": "mb"}},
+                      "roles": {"builder": ["a", "b"]}}, ROOT)
+        llm = llm_mod.LLM(cfg, RunLog(Path(tempfile.mkdtemp(prefix="fl"))))
+        calls = []
+
+        def fake(name, m, role, messages):
+            calls.append(name)
+            o = outcomes[min(len(calls), len(outcomes)) - 1]
+            if isinstance(o, Exception):
+                raise o
+            return o, 1, 1
+        llm._call = fake
+        return llm, calls
+
+    def test_waits_and_stays_on_the_same_model(self):
+        from factory.llm import _RateLimited
+        llm, calls = self.make([_RateLimited("429", 0.0), _RateLimited("429", 0.0), "ok"])
+        self.assertEqual(llm.chat("builder", [{"role": "user", "content": "hi"}]), "ok")
+        self.assertEqual(calls, ["a", "a", "a"])                    # never touched model b
+
+    def test_parses_the_wait_from_groq_message_and_header(self):
+        from factory.llm import _rate_limited, _RateLimited
+        e = _rate_limited('Rate limit reached ... Limit 7000, Used 6648, Requested 2472. Please try again in 18.17s.', None)
+        self.assertIsInstance(e, _RateLimited)
+        self.assertAlmostEqual(e.wait, 18.17, places=1)
+        self.assertEqual(_rate_limited("x", "5").wait, 5.0)         # Retry-After header wins when present
+        self.assertAlmostEqual(_rate_limited("try again in 250ms", None).wait, 0.25, places=2)
+
+    def test_request_bigger_than_the_limit_fails_instead_of_waiting_forever(self):
+        from factory.llm import _rate_limited, _Fatal
+        self.assertIsInstance(_rate_limited("Limit 7000, Used 10, Requested 9000. try again in 3s", None), _Fatal)
+
+    def test_gives_up_after_the_wait_budget_then_falls_back(self):
+        from factory.llm import _RateLimited
+        llm, calls = self.make([_RateLimited("429", 0.0)] * 4 + ["from b"])
+        self.assertEqual(llm.chat("builder", [{"role": "user", "content": "hi"}]), "from b")
+        self.assertEqual(calls, ["a", "a", "a", "a", "b"])         # 1 try + 3 waits on a, then b
+
+
 class ParseActionTests(unittest.TestCase):
     def test_plain_json(self):
         self.assertEqual(parse_action('{"tool":"read_file","args":{"path":"a.py"}}'),
@@ -288,6 +357,101 @@ class PhaseTests(unittest.TestCase):
         s, run, self.tmp = scripted_run(deploy={"enabled": True, "command": cmd})
         self.assertEqual(s["deploy"]["status"], "failed")
         self.assertEqual(s["outcome"], "partial")
+
+    def _bare_remote(self):
+        remote = Path(tempfile.mkdtemp(prefix="fr")) / "remote.git"
+        gitops.git(["init", "--quiet", "--bare", str(remote)], remote.parent)
+        return remote
+
+    def test_deploy_pushes_the_branch_to_git_url(self):
+        remote = self._bare_remote()
+        self.addCleanup(shutil.rmtree, remote.parent, ignore_errors=True)
+        s, run, self.tmp = scripted_run(deploy={"enabled": True, "git_url": str(remote)})
+        self.assertEqual(s["outcome"], "complete", s)
+        self.assertEqual(s["deploy"]["status"], "deployed", s["deploy"])
+        _, refs = gitops.git(["branch", "--list"], remote)
+        self.assertIn(s["branch"], refs)                              # default: the run's own branch
+        _, log = gitops.git(["log", "--oneline", s["branch"]], remote)
+        self.assertIn("task 1", log)
+        self.assertNotIn("hidden acceptance tests", log)              # committed only after deploy
+        self.assertIn("git push", (run / "deploy.log").read_text(encoding="utf-8"))
+
+    def test_deploy_pushes_to_the_named_branch(self):
+        remote = self._bare_remote()
+        self.addCleanup(shutil.rmtree, remote.parent, ignore_errors=True)
+        s, run, self.tmp = scripted_run(deploy={"enabled": True, "git_url": str(remote), "git_branch": "release/x"})
+        self.assertEqual(s["deploy"]["status"], "deployed", s["deploy"])
+        _, refs = gitops.git(["branch", "--list"], remote)
+        self.assertIn("release/x", refs)
+        self.assertNotIn("factory/", refs)
+
+    def test_failed_push_makes_the_run_partial_and_never_forces(self):
+        missing = Path(tempfile.gettempdir()) / "no-such-remote-xyz.git"
+        s, run, self.tmp = scripted_run(deploy={"enabled": True, "git_url": str(missing)})
+        self.assertEqual(s["deploy"]["status"], "failed")
+        self.assertEqual(s["outcome"], "partial")
+        self.assertNotIn("--force", (run / "deploy.log").read_text(encoding="utf-8"))
+
+    def test_nothing_is_pushed_when_tests_failed(self):
+        from factory.deploy import run_deploy
+        res = run_deploy({"enabled": True, "git_url": "https://example.invalid/r.git"}, Path("."),
+                         Path(tempfile.gettempdir()) / "unused-deploy.log", tests_passed=False, branch="b")
+        self.assertEqual(res.status, "skipped")
+
+    def test_enabled_without_url_or_command_fails(self):
+        from factory.deploy import run_deploy
+        res = run_deploy({"enabled": True}, Path("."), Path(tempfile.gettempdir()) / "unused-deploy.log", True, "b")
+        self.assertEqual(res.status, "failed")
+
+    def test_push_token_goes_in_the_environment_and_is_masked(self):
+        from factory.deploy import _push_env, redact
+        os.environ["TEST_PUSH_TOKEN"] = "tok-123456789"
+        self.addCleanup(os.environ.pop, "TEST_PUSH_TOKEN", None)
+        env, secrets = _push_env({"git_token_env": "TEST_PUSH_TOKEN"}, "https://github.com/o/r.git")
+        self.assertEqual(env["GIT_CONFIG_KEY_0"], "http.extraHeader")
+        self.assertIn("Authorization: Basic", env["GIT_CONFIG_VALUE_0"])
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+        masked = redact(f"fatal: {env['GIT_CONFIG_VALUE_0']} tok-123456789 https://me:secret@host/r.git", secrets)
+        self.assertNotIn("tok-123456789", masked)
+        self.assertNotIn("secret@", masked)
+        self.assertNotIn(secrets[1], masked)
+        with self.assertRaises(ValueError):                           # variable named but not set
+            _push_env({"git_token_env": "NOT_SET_ANYWHERE_XYZ"}, "https://github.com/o/r.git")
+
+    def test_tester_cannot_run_commands_or_touch_code(self):
+        pipe = Pipeline(make_cfg(), str(ROOT / "examples" / "toy-repo"), "x", Path(tempfile.mkdtemp(prefix="ft")) / "r",
+                        ROOT, say=lambda *a, **k: None)
+        self.addCleanup(shutil.rmtree, pipe.run_dir.parent, ignore_errors=True)
+        pipe._setup()
+        t = pipe._tools("tester")
+        self.assertNotIn("run {", t.docs())
+        self.assertIn("cannot run", t.call("run", {"cmd": "python -c \"open('calc.py','w').write('x')\""}))
+        self.assertIn("only write under", t.call("write_file", {"path": "calc.py", "content": "x"}))
+        self.assertNotIn("ERROR", t.call("write_file", {"path": "tests/factory_visible/t.py", "content": "x = 1\n"}))
+
+    def test_broken_test_file_is_rewritten_once_then_removed(self):
+        bad = {"tool": "write_file", "args": {"path": "tests/factory_visible/test_bad.py", "content": "def broken(:\n"}}
+        fin = {"tool": "finish", "args": {"result": "done"}}
+        def edit(sc):
+            sc["tester"] = [bad, fin, bad, fin]                       # writes broken code, is told, writes it broken again
+        s, run, self.tmp = scripted_run(edit, run={"max_final_fix_rounds": 0})
+        self.assertFalse((Path(s["workspace"]) / "tests" / "factory_visible" / "test_bad.py").exists())
+        kinds = [e["kind"] for e in self.events(run)]
+        self.assertIn("tests_invalid", kinds)
+        self.assertTrue(any("Removed tests/factory_visible/test_bad.py" in n for n in s["notes"]), s["notes"])
+
+    def test_plan_has_only_tasks_interface_and_ui_flag(self):
+        s, run, self.tmp = scripted_run()
+        plan = json.loads((run / "plan.json").read_text(encoding="utf-8"))
+        self.assertTrue({"tasks", "interface", "needs_ui"} <= set(plan))
+        self.assertFalse({"summary", "approach", "components"} & set(plan))
+        self.assertTrue((run / "design.md").read_text(encoding="utf-8").startswith("# Plan"))
+
+    def test_builder_sees_skills_only_when_its_task_is_tagged(self):
+        sk = Skills.load(ROOT / "skills")
+        self.assertIn("potato-login", sk.index())
+        self.assertEqual(sk.index([]), "(none)")
+        self.assertNotIn("potato-login", sk.index(["sunset-ui"]))
 
     def test_every_model_call_logs_phase_model_and_price(self):
         s, run, self.tmp = scripted_run()

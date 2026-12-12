@@ -55,10 +55,11 @@ class Skills:
     def get(self, name: str) -> dict | None:
         return self.items.get(name)
 
-    def index(self) -> str:
-        if not self.items:
+    def index(self, only: list[str] | None = None) -> str:
+        items = {n: i for n, i in self.items.items() if only is None or n in only}
+        if not items:
             return "(none)"
-        return "\n".join(f"- {n}: {i['description'][:160]}" for n, i in sorted(self.items.items()))
+        return "\n".join(f"- {n}: {i['description'][:160]}" for n, i in sorted(items.items()))
 
     def bodies(self, names: list[str], limit: int = 3500) -> str:
         out = []
