@@ -7,8 +7,8 @@ problem.md + repo
   SETUP          (script)            safe copy + branch, intake: stack, commands, repo summary, baseline tests
   1 REQUIREMENTS  MANAGER + a person  Manager asks questions in the terminal, drafts the spec, the person
                                       approves it or asks for changes   -> requirements.md, spec.json, conversation.md
-  2 DESIGN        ARCHITECT (model)   approach, components, <=7 tasks with depends_on  -> design.md, plan.json
-                  TESTER    (model)   tests from the spec BEFORE any code exists
+  2 DESIGN        ARCHITECT (model)   the plan only: <=7 tasks with depends_on (+ interface names if the spec has none)  -> design.md, plan.json
+                  TESTER    (model)   tests from the spec BEFORE any code exists; cannot run or edit code
                                       tests/factory_visible/ (builder can run)  tests/factory_hidden/ (builder never sees)
   3 DEVELOP       per task: BUILDER -> CHECKS (secrets, rules, build, regression, tests) -> REVIEWER -> commit
                   fail -> feedback -> retry (max_attempts_per_task) -> else "stuck"
