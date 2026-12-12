@@ -109,6 +109,11 @@ def cmd_status(a) -> int:
         time.sleep(5)
 
 
+def cmd_ui(a) -> int:
+    from .ui import serve
+    return serve(Path(a.config), Path(a.runs_dir), Path(a.repos_dir), a.port, not a.no_browser)
+
+
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -138,6 +143,13 @@ def main(argv=None) -> int:
     s.add_argument("run_dir")
     s.add_argument("--watch", action="store_true")
     s.set_defaults(fn=cmd_status)
+    u = sub.add_parser("ui", help="open the browser UI: repo link, clone or fork, problem statement, run")
+    u.add_argument("--config", default=str(ROOT / "factory.toml"))
+    u.add_argument("--runs-dir", default=str(ROOT / "runs"))
+    u.add_argument("--repos-dir", default=str(ROOT / "repos"), help="where cloned/forked repos are kept")
+    u.add_argument("--port", type=int, default=8765)
+    u.add_argument("--no-browser", action="store_true", help="do not open the browser automatically")
+    u.set_defaults(fn=cmd_ui)
     args = ap.parse_args(argv)
     return args.fn(args)
 

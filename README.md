@@ -20,7 +20,15 @@ problem.md + repo
                   call carries role, model, provider, tokens, price per 1M tokens and cost)
 ```
 
-## Run it
+## Run it from the browser (no command line after the first launch)
+Double-click `start-ui.cmd` (or `python run.py ui`). A page opens on `http://localhost:8765/` with three steps:
+1. **Repository**: paste the link and choose **Clone** or **Fork** (fork is GitHub only). If the repo is private, or forking needs a token, the page asks for an access token and retries. Tokens are used for that one step; they are not written to disk or to the repo's git config. Setting `GITHUB_TOKEN` in `.env` skips the prompt. Repos are kept in `repos/` (git-ignored).
+2. **Problem statement**: type it in. Tick "skip the questions" to let the Manager assume. If the model key (e.g. `GROQ_API_KEY`) is missing the page asks for it for this session.
+3. **Build**: the five phases, live status and log. The Manager's questions and the spec approval appear in the page; after you approve, the rest runs on its own. The result is a branch in the run's workspace; nothing is pushed.
+
+The server listens on 127.0.0.1 only and refuses requests from other sites. It runs one flow at a time. Options: `--port`, `--runs-dir`, `--repos-dir`, `--no-browser`.
+
+## Run it from the command line
 
 ```powershell
 python run.py doctor                                   # are the models reachable and do they follow the JSON-action protocol?
