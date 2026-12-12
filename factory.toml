@@ -50,6 +50,24 @@ interval_sec = 60
 # price_in / price_out: USD per 1 million tokens. They are only used to fill the cost columns in the
 # log and report; 0 shows $0.00.
 
+# ---- Databricks AI Gateway ---------------------------------------------------------------------
+# Credentials come from .env (DATABRICKS_HOST, DATABRICKS_CLIENT_ID, DATABRICKS_CLIENT_SECRET); the factory exchanges the
+# service principal for a short-lived token and renews it. Every Databricks model goes through <host>/ai-gateway/mlflow/v1.
+[databricks]
+api = "gateway"
+auth = "oauth"
+oauth_scope = "ai-gateway"
+
+# Qwen on the gateway. Other chat models it offers: system.ai.qwen35-122b-a10b, system.ai.gpt-oss-120b.
+[models.dbx_qwen]
+provider = "databricks"
+model = "system.ai.qwen3-next-80b-a3b-instruct"
+temperature = 0.2
+max_tokens = 4096
+timeout_sec = 300
+price_in = 0.0
+price_out = 0.0
+
 # ---- Groq ----------------------------------------------------------------------------
 # Put your key in .env next to this file:  GROQ_API_KEY=gsk_...   (create one at https://console.groq.com/keys)
 # Groq speaks the OpenAI chat protocol, so it uses provider = "openai_compat". `model` is the id exactly as
@@ -90,11 +108,24 @@ base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API"
 model = "qwen/qwen4-35b-a3b"
 temperature = 0.2
-max_tokens = 3000
-max_tokens_cap = 4096
+max_tokens = 2000
+max_tokens_cap = 3000
 timeout_sec = 120
 price_in = 0.024
 price_out = 0.144
+
+# ---- NVIDIA (last fallback) -----------------------------------------------------------------------
+# Key in .env as NVIDIA_API. NVIDIA's API is OpenAI-compatible; `model` is the id from https://build.nvidia.com/models.
+[models.nvidia_nemotron]
+provider = "openai_compat"
+base_url = "https://integrate.api.nvidia.com/v1"
+api_key_env = "NVIDIA_API"
+model = "nvidia/nemotron-3.5-lightning-30b-a3b"
+temperature = 0.2
+max_tokens = 4096
+timeout_sec = 180
+price_in = 0.0
+price_out = 0.0
 
 # ---- Planner and developer model (another provider) ----------------------------------------------
 # Address, model id and key come from .env (BASE_URL, MODEL, TOKEN), so nothing sensitive is written here.
@@ -131,17 +162,18 @@ price_out = 0.0
 # max_tokens = 2048
 
 # ---- which agent uses which model -----------------------------------------------------------
-# A list per agent: the first is used; later ones only if it keeps failing (outage, bad key). A rate limit
-# (HTTP 429) is NOT a failure: the factory waits as long as the provider asks and stays on the same model.
-# Every model call is logged with its agent, phase, model, provider, tokens and price.
-# Architect, Tester and Builder use the `planner` model. The Manager uses Qwen 4 35B-A3B on OpenRouter and the Reviewer
-# uses Qwen on Groq: both send small prompts, and the Reviewer never shares a model with the Builder.
-# A per-minute rate limit never triggers the fallback (the factory waits and stays on the model). The fallback is
-# used only when the first model is really unavailable, e.g. out of credit, a bad key, or Groq's free daily token
-# quota (200k per model) is used up.
+# A list per agent, in priority order: the first is used; the next ones only if it fails outright (bad key, no credit,
+# a daily quota used up, an outage). A per-minute rate limit never triggers the fallback: the factory waits and stays
+# on the model. Models:
+#   dbx_qwen          Qwen3-Next 80B-A3B on the Databricks gateway
+#   groq_qwen         Qwen 3.8 27B on Groq (very fast; free tier: 200k tokens/day per model)
+#   planner           qwen3-coder-next on your own endpoint (BASE_URL / MODEL / TOKEN in .env)
+#   openrouter_qwen4  Qwen 4 35B-A3B on OpenRouter (cheap; replies capped by max_tokens)
+#   nvidia_nemotron   Nemotron 3.5 Lightning 30B-A3B on NVIDIA (not a Qwen; the last fallback)
+# Every agent ends with dbx_qwen and then nvidia_nemotron as its last fallbacks; the Manager starts with dbx_qwen.
 [roles]
-manager   = ["openrouter_qwen4", "groq_qwen"]   # REQUIREMENTS: questions + spec (OpenRouter; Groq only if it is unavailable)
-architect = ["planner"]     # DESIGN: the plan (tasks with depends_on)
-tester    = ["planner"]     # DESIGN: tests written from the spec, before code
-builder   = ["planner"]     # DEVELOP: writes the code
-reviewer  = ["groq_qwen", "planner"]   # DEVELOP: reviews each diff (same fallback)
+manager   = ["dbx_qwen", "groq_qwen", "planner", "nvidia_nemotron"]                        # REQUIREMENTS: questions + spec
+architect = ["planner", "groq_qwen", "openrouter_qwen4", "dbx_qwen", "nvidia_nemotron"]    # DESIGN: the plan (tasks with depends_on)
+tester    = ["groq_qwen", "openrouter_qwen4", "planner", "dbx_qwen", "nvidia_nemotron"]    # DESIGN: tests written from the spec, before code
+builder   = ["planner", "groq_qwen", "openrouter_qwen4", "dbx_qwen", "nvidia_nemotron"]    # DEVELOP: writes the code
+reviewer  = ["groq_qwen", "openrouter_qwen4", "planner", "dbx_qwen", "nvidia_nemotron"]    # DEVELOP: reviews each diff
