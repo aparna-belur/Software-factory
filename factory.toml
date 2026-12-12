@@ -17,8 +17,8 @@ status_interval_sec = 120   # how often status.md is rewritten
 [requirements]
 mode = "interactive"        # interactive: answer the Manager's questions and approve the spec in the terminal
                             # auto: no person; the Manager assumes and writes its assumptions down
-max_rounds = 3              # question rounds (and change-request rounds at approval)
-max_questions = 5           # questions per round
+max_rounds = 3              # change-request rounds the person may ask for at the approval step
+max_questions = 3           # questions in total, asked ONE at a time: each is chosen after reading the earlier answers
 require_approval = true     # the spec must be approved before DESIGN starts
 
 # ---- phase 5: DEPLOY (a plain script step; skipped unless enabled, and only if the TEST phase passed) --
@@ -73,6 +73,22 @@ timeout_sec = 120
 price_in = 0.0
 price_out = 0.0
 
+# ---- OpenRouter (Manager) -----------------------------------------------------------------------
+# Key in .env as OPENROUTER_API. OpenRouter is OpenAI-compatible; `model` is the id from https://openrouter.ai/models.
+# price_in / price_out are USD per 1M tokens (from OpenRouter's listing), used for the cost columns.
+# OpenRouter refuses a request whose max_tokens the account balance cannot cover (HTTP 402), so keep max_tokens modest.
+[models.openrouter_qwen4]
+provider = "openai_compat"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API"
+model = "qwen/qwen4-35b-a3b"
+temperature = 0.2
+max_tokens = 3000
+max_tokens_cap = 4096
+timeout_sec = 120
+price_in = 0.024
+price_out = 0.144
+
 # ---- Planner and developer model (another provider) ----------------------------------------------
 # Address, model id and key come from .env (BASE_URL, MODEL, TOKEN), so nothing sensitive is written here.
 # Any OpenAI-compatible endpoint works: the factory calls <BASE_URL>/chat/completions.
@@ -111,13 +127,14 @@ price_out = 0.0
 # A list per agent: the first is used; later ones only if it keeps failing (outage, bad key). A rate limit
 # (HTTP 429) is NOT a failure: the factory waits as long as the provider asks and stays on the same model.
 # Every model call is logged with its agent, phase, model, provider, tokens and price.
-# Design and development (Architect, Tester, Builder) use the `planner` model: they send the most tokens, and
-# Groq's free-tier per-minute limit made them pause for minutes. Manager (short chat with you) and Reviewer
-# (one small diff per task) use Qwen on Groq, so the Reviewer still never shares a model with the Builder.
-# Each agent has one model on purpose; add a second name to a list to allow a fallback.
+# Architect, Tester and Builder use the `planner` model. The Manager uses Qwen 4 35B-A3B on OpenRouter and the Reviewer
+# uses Qwen on Groq: both send small prompts, and the Reviewer never shares a model with the Builder.
+# A per-minute rate limit never triggers the fallback (the factory waits and stays on the model). The fallback is
+# used only when the first model is really unavailable, e.g. out of credit, a bad key, or Groq's free daily token
+# quota (200k per model) is used up.
 [roles]
-manager   = ["groq_qwen"]   # REQUIREMENTS: questions + spec
-architect = ["planner"]     # DESIGN: approach + tasks with depends_on
+manager   = ["openrouter_qwen4", "groq_qwen"]   # REQUIREMENTS: questions + spec (OpenRouter; Groq only if it is unavailable)
+architect = ["planner"]     # DESIGN: the plan (tasks with depends_on)
 tester    = ["planner"]     # DESIGN: tests written from the spec, before code
 builder   = ["planner"]     # DEVELOP: writes the code
-reviewer  = ["groq_qwen"]   # DEVELOP: reviews each diff
+reviewer  = ["groq_qwen", "planner"]   # DEVELOP: reviews each diff (same fallback)

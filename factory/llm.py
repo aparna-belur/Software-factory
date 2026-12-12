@@ -100,8 +100,14 @@ def _from_tool_calls(msg: dict) -> str:
     return ""
 
 
+_WAIT_UNITS = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
+
+
 def _rate_limited(msg: str, retry_after: str | None) -> Exception:
     """Build the error for an HTTP 429: how long to wait, or a hard failure if waiting cannot help."""
+    if re.search(r"per day|\((?:TPD|RPD)\)|daily", msg, re.I):
+        # a daily quota does not come back within minutes: fail now so the run can stop or use a fallback model
+        return _Fatal(f"daily quota used up for this model: {msg[:260]}")
     m = re.search(r"Limit (\d+), Used \d+, Requested (\d+)", msg)
     if m and int(m.group(2)) > int(m.group(1)):   # one request bigger than the per-minute allowance
         return _Fatal(f"{msg[:200]}  (a single request is larger than the per-minute limit: waiting cannot help)")
@@ -111,9 +117,9 @@ def _rate_limited(msg: str, retry_after: str | None) -> Exception:
     except ValueError:
         pass
     if not wait:
-        t = re.search(r"try again in ([\d.]+)\s*(ms|s)\b", msg)
+        t = re.search(r"try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s))+)", msg)   # e.g. 18.1s, 2m10.5s, 250ms
         if t:
-            wait = float(t.group(1)) / (1000 if t.group(2) == "ms" else 1)
+            wait = sum(float(n) * _WAIT_UNITS[u] for n, u in re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", t.group(1)))
     return _RateLimited(msg, wait)
 
 
@@ -146,11 +152,16 @@ class LLM:
                     # Not a failure of the model: it just wants us to slow down. Wait as long as it asks
                     # and stay on this model (switching would change who answers mid-session).
                     limited += 1
+                    cap = self.cfg.get("llm_rate_limit_max_wait_sec")
+                    if e.wait > cap:
+                        errors.append(f"{name}: would have to wait {e.wait:.0f}s (more than {cap}s): {e}")
+                        self.log.event("llm_fail", role=role, model=name, error=f"rate limit wait {e.wait:.0f}s: {str(e)[:240]}")
+                        break
                     if limited > max_limited:
                         errors.append(f"{name}: still rate limited after {max_limited} waits: {e}")
                         self.log.event("llm_fail", role=role, model=name, error=str(e)[:300])
                         break
-                    wait = min(max(e.wait + 1, self.cfg.get("llm_backoff_sec")), self.cfg.get("llm_rate_limit_max_wait_sec"))
+                    wait = min(max(e.wait + 1, self.cfg.get("llm_backoff_sec")), cap)
                     self.log.event("llm_rate_limited", role=role, model=name, wait_sec=round(wait, 1),
                                    n=limited, error=str(e)[:200])
                     time.sleep(wait)

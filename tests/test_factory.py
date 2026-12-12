@@ -82,6 +82,20 @@ class RateLimitTests(unittest.TestCase):
         self.assertEqual(_rate_limited("x", "5").wait, 5.0)         # Retry-After header wins when present
         self.assertAlmostEqual(_rate_limited("try again in 250ms", None).wait, 0.25, places=2)
 
+    def test_daily_quota_fails_fast_instead_of_waiting(self):
+        from factory.llm import _rate_limited, _Fatal
+        msg = "Rate limit reached for model `m` on tokens per day (TPD): Limit 200000, Used 199990, Requested 3000. Please try again in 1h2m3s."
+        self.assertIsInstance(_rate_limited(msg, None), _Fatal)
+
+    def test_long_waits_are_parsed_and_not_waited_for(self):
+        from factory.llm import _rate_limited, _RateLimited
+        e = _rate_limited("try again in 2m10.5s", None)
+        self.assertIsInstance(e, _RateLimited)
+        self.assertAlmostEqual(e.wait, 130.5, places=1)
+        llm, calls = self.make([_RateLimited("429", 500.0), "from b"])   # asked to wait 500s, cap is 0s here
+        self.assertEqual(llm.chat("builder", [{"role": "user", "content": "hi"}]), "from b")
+        self.assertEqual(calls, ["a", "b"])                              # did not sit and wait
+
     def test_request_bigger_than_the_limit_fails_instead_of_waiting_forever(self):
         from factory.llm import _rate_limited, _Fatal
         self.assertIsInstance(_rate_limited("Limit 7000, Used 10, Requested 9000. try again in 3s", None), _Fatal)
@@ -305,20 +319,45 @@ class PhaseTests(unittest.TestCase):
 
     def test_interactive_questions_change_request_and_approval(self):
         def edit(sc):
+            # the Manager returns two questions at once: only the first is asked, one per round
             sc["manager"] = [spec(questions=["Round to how many decimals?", "What if whole is 0?"], acceptance=[]),
+                             spec(questions=["What if whole is 0?"], acceptance=[]),
                              spec(summary="v1"),
                              spec(summary="v2", assumptions=["negative inputs are allowed"])]
         s, run, self.tmp = scripted_run(edit, ask=answers("2 decimals", "", "Say that negative inputs are allowed", "y"))
         self.assertEqual(s["outcome"], "complete", s)
         self.assertEqual([p["phase"] for p in s["phases"]], ["requirements", "design", "develop", "test", "deploy"])
         conv = (run / "conversation.md").read_text(encoding="utf-8")
-        self.assertIn("Round to how many decimals?", conv)
+        self.assertIn("Q1. Round to how many decimals?", conv)
+        self.assertIn("Q2. What if whole is 0?", conv)          # asked in its own round, after Q1 was answered
         self.assertIn("use your best assumption", conv)          # the empty answer
         self.assertIn("CHANGE REQUEST", conv)
         saved = json.loads((run / "spec.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["summary"], "v2")                   # the approved version is the one kept
         self.assertIn("negative inputs are allowed", (run / "requirements.md").read_text(encoding="utf-8"))
         self.assertEqual(len([e for e in self.events(run) if e["kind"] == "spec_approved"]), 1)
+
+    def test_at_most_three_questions_one_per_round(self):
+        def edit(sc):
+            sc["manager"] = [spec(questions=[f"question {i}"], acceptance=[]) for i in range(1, 6)] + [spec()]
+        s, run, self.tmp = scripted_run(edit, ask=answers("a1", "a2", "a3", "y"))
+        conv = (run / "conversation.md").read_text(encoding="utf-8")
+        self.assertIn("Q3. question 3", conv)
+        self.assertNotIn("Q4.", conv)                              # the cap is three questions in total
+        self.assertEqual(s["outcome"], "complete", s)
+
+    def test_next_question_prompt_carries_the_earlier_answers(self):
+        pipe = Pipeline(make_cfg(), str(ROOT / "examples" / "toy-repo"), "Add percentage", Path(tempfile.mkdtemp(prefix="fm")) / "r",
+                        ROOT, ask=lambda p="": "", say=lambda *a, **k: None)
+        self.addCleanup(shutil.rmtree, pipe.run_dir.parent, ignore_errors=True)
+        pipe.cfg.requirements["mode"] = "interactive"
+        pipe.qa = [("Round to how many decimals?", "2 decimals")]
+        pipe.asked = 1
+        msg = pipe._manager_msg(True, "", "")
+        self.assertIn("Q: Round to how many decimals?\nA: 2 decimals", msg)
+        self.assertIn("ONE", msg)
+        self.assertIn("1 of 3", msg)
+        self.assertIn("no more questions", pipe._manager_msg(False, "", ""))
 
     def test_spec_never_approved_stops_before_design(self):
         def edit(sc):

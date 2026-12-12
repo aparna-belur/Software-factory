@@ -30,8 +30,8 @@ DEFAULT_RUN = {
 
 DEFAULT_REQUIREMENTS = {
     "mode": "interactive",          # interactive = a person answers in the terminal; auto = no person, use assumptions
-    "max_rounds": 3,                # question/answer rounds before the spec is drafted
-    "max_questions": 5,             # questions per round
+    "max_rounds": 3,                # rounds of change requests the person may make at the approval step
+    "max_questions": 3,             # questions in total, asked one at a time (each considers the earlier answers)
     "require_approval": True,       # interactive only: the person must approve the spec before automation starts
 }
 

@@ -83,6 +83,7 @@ class Pipeline:
         self.spec: dict = {}
         self.spec_md = ""
         self.qa: list[tuple[str, str]] = []
+        self.asked = 0   # questions put to the person so far (change requests are not counted)
         self.phases: list[dict] = []
         self.deploy_result = DeployResult("skipped", "not reached")
         self.repo_rules = ""
@@ -168,11 +169,11 @@ class Pipeline:
         self.state.set(station="requirements", task_title="agreeing the requirement")
         if not self.ask:
             self.notes.append("Requirements ran without a person (auto mode): the Manager's assumptions were used.")
-        rounds = approvals = invalid = 0
+        approvals = invalid = 0
         change_request, why = "", ""
         while True:
             self._check_time()
-            can_ask = bool(self.ask) and rounds < rq["max_rounds"]
+            can_ask = bool(self.ask) and self.asked < rq["max_questions"]
             res = self._agent("manager", self._tools("manager"), self._manager_msg(can_ask, change_request, why))
             spec, why = self._validate_spec(res.result if res.ok else None)
             if spec is None or (not spec["acceptance"] and not (spec["questions"] and can_ask)):
@@ -186,8 +187,8 @@ class Pipeline:
                     continue
             why = ""
             if spec["questions"] and can_ask:
-                rounds += 1
-                self._ask_questions(spec["questions"][: rq["max_questions"]])
+                # one question per round: the next one is chosen after reading this answer
+                self._ask_questions(spec["questions"][:1])
                 continue
             if spec["questions"]:  # questions left that nobody could answer
                 self.notes.append("Unanswered questions (the Manager assumed instead): " + "; ".join(spec["questions"]))
@@ -218,9 +219,13 @@ class Pipeline:
         if change_request:
             parts.append(f"THE PERSON DID NOT APPROVE IT AND ASKED FOR THESE CHANGES:\n{change_request}")
         if can_ask:
-            parts.append(f"MODE: a person is available. You may put up to {self.cfg.requirements['max_questions']} "
-                         "questions in `questions` (only ones whose wrong guess would mean building the wrong thing). "
-                         "If you have none, leave `questions` empty and fill in the full spec.")
+            parts.append(f"MODE: a person is available. Questions asked so far: {self.asked} of "
+                         f"{self.cfg.requirements['max_questions']}. If something important is still open, ask exactly ONE "
+                         "more question: put it alone in `questions`. Pick the most important unresolved point and take "
+                         "every answer above into account (an answer can settle other points, so do not ask what it already "
+                         "covers, and never repeat or contradict it). Only ask something whose wrong guess would mean "
+                         "building the wrong thing. If nothing like that is left, leave `questions` empty and fill in the "
+                         "full spec.")
         else:
             parts.append("MODE: no more questions can be asked. Leave `questions` empty, make reasonable assumptions, "
                          "list them in `assumptions`, and fill in the full spec.")
@@ -230,13 +235,15 @@ class Pipeline:
 
     def _ask_questions(self, questions: list[str]) -> None:
         self.state.set(stuck_on="waiting for a person to answer questions")
-        self.say("\nThe Manager has some questions. Press Enter on an empty line to let it assume.")
-        for i, q in enumerate(questions, 1):
-            self.say(f"\nQ{i}. {q}")
+        if not self.asked:
+            self.say("\nThe Manager will ask a few questions, one at a time. Press Enter on an empty line to let it assume.")
+        for q in questions:
+            self.asked += 1
+            self.say(f"\nQ{self.asked}. {q}")
             a = self._read_person("> ")
             a = a or "(no answer: use your best assumption and list it)"
             self.qa.append((q, a))
-            self._log_conversation(f"Q{i}. {q}", a)
+            self._log_conversation(f"Q{self.asked}. {q}", a)
         self.state.set(stuck_on="nothing")
         self.log.event("questions_answered", count=len(questions))
 
