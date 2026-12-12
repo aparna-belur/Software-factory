@@ -1,0 +1,19 @@
+# Dry-run config: a scripted "model" replays canned replies, so the pipeline runs with no real model.
+[run]
+team = "dry-run"
+status_interval_sec = 1
+llm_backoff_sec = 0
+
+[requirements]
+mode = "auto"      # the dry run has no person; tests drive the interactive mode themselves
+
+[models.scripted]
+provider = "scripted"
+script = "scripted.json"
+
+[roles]
+manager = ["scripted"]
+architect = ["scripted"]
+tester = ["scripted"]
+builder = ["scripted"]
+reviewer = ["scripted"]

@@ -1,0 +1,9 @@
+# Optional. Copy to factory.local.toml (git-ignored) to override settings from factory.toml on this
+# computer only, without editing the shared file. Credentials go in .env, not here.
+
+# [databricks]
+# gateway_url = "https://<your-ai-gateway-url>"
+
+# Try a different model for one agent:
+# [roles]
+# builder = ["dbx_large"]

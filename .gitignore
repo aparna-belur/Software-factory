@@ -1,0 +1,6 @@
+# secrets and personal settings
+factory.local.toml
+.env
+# run output
+runs/
+__pycache__/

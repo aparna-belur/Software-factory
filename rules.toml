@@ -1,0 +1,37 @@
+# Deterministic rule checks (no LLM). Each rule = what it is, where it is written, who checks it.
+# The repo can add more in .factory/rules.toml. severity = "block" fails the task, "warn" is passed to the reviewer.
+#
+# kinds:
+#   forbid_path     changed file path matches `pattern` (and not `except`)
+#   forbid_content  an ADDED line matches `pattern`, in files whose path matches `paths` (default: all)
+#   require_tests   source files changed but there are no tests at all (changed or factory tests)
+
+[[rule]]
+id = "no-env-files"
+description = "Never commit .env files (keys belong in the environment). Written in: AGENTS.md. Checked by: this rule + secret scan."
+kind = "forbid_path"
+pattern = '(^|/)\.env(\..+)?$'
+except = '\.(example|sample|template)$'
+severity = "block"
+
+[[rule]]
+id = "potato-secret-server-side"
+description = "Potato client_secret must stay on the server, never in browser code. Written in: skills/potato-login. Checked by: this rule + reviewer."
+kind = "forbid_content"
+paths = '(^|/)(public|static|components|src/components|src/pages|src/app)/.*\.(js|jsx|ts|tsx|vue|html)$'
+pattern = '(?i)client_secret|POTATO_CLIENT_SECRET'
+severity = "warn"
+
+[[rule]]
+id = "potato-use-pkce"
+description = "Login must use Authorization Code + PKCE against Potato, not a home-made login. Written in: skills/potato-login. Checked by: reviewer."
+kind = "forbid_content"
+pattern = '''(?i)response_type\s*[=:]\s*['"]?token\b'''
+severity = "block"
+
+[[rule]]
+id = "change-has-tests"
+description = "Every change has tests. Written in: AGENTS.md. Checked by: this rule + the pipeline gate."
+kind = "require_tests"
+source = '\.(py|js|jsx|ts|tsx|java|go|cs|rb|php|kt)$'
+severity = "block"

@@ -1,0 +1,130 @@
+{
+  "manager": [
+    "{\"tool\": \"list_dir\", \"args\": {\"path\": \".\"}}",
+    {
+      "tool": "finish",
+      "args": {
+        "result": {
+          "questions": [],
+          "summary": "Add a percentage(part, whole) function to calc.py that returns what percent part is of whole.",
+          "in_scope": [
+            "percentage(part, whole) in calc.py",
+            "rounding to 2 decimals",
+            "error when whole is 0"
+          ],
+          "out_of_scope": [
+            "a command-line interface"
+          ],
+          "assumptions": [
+            "negative numbers and results over 100 are allowed"
+          ],
+          "acceptance": [
+            "percentage(1, 4) == 25.0",
+            "percentage(1, 3) == 33.33 (rounded to 2 decimals)",
+            "percentage(5, 0) raises ValueError"
+          ]
+        }
+      }
+    }
+  ],
+  "architect": [
+    {
+      "tool": "finish",
+      "args": {
+        "result": {
+          "summary": "One new function in calc.py.",
+          "approach": "Add percentage(part, whole) -> float to calc.py next to add/subtract. Raise ValueError('whole must not be zero') when whole == 0, else return round(part / whole * 100, 2).",
+          "components": [
+            {
+              "name": "calc",
+              "responsibility": "arithmetic helpers",
+              "files": [
+                "calc.py"
+              ]
+            }
+          ],
+          "tasks": [
+            {
+              "id": 1,
+              "title": "Add percentage()",
+              "description": "Add percentage(part, whole) to calc.py.",
+              "files": [
+                "calc.py"
+              ],
+              "skills": [],
+              "depends_on": []
+            }
+          ],
+          "needs_ui": false
+        }
+      }
+    }
+  ],
+  "tester": [
+    {
+      "tool": "write_file",
+      "args": {
+        "path": "tests/factory_visible/test_percentage.py",
+        "content": "# Interface assumed: calc.percentage(part, whole)\nimport unittest\n\nfrom calc import percentage\n\n\nclass TestPercentage(unittest.TestCase):\n    def test_basic(self):\n        self.assertEqual(percentage(1, 4), 25.0)\n\n    def test_rounding(self):\n        self.assertEqual(percentage(1, 3), 33.33)\n"
+      }
+    },
+    {
+      "tool": "write_file",
+      "args": {
+        "path": "tests/factory_hidden/test_percentage_edges.py",
+        "content": "# Interface assumed: calc.percentage(part, whole)\nimport unittest\n\nfrom calc import percentage\n\n\nclass TestPercentageEdges(unittest.TestCase):\n    def test_zero_whole(self):\n        with self.assertRaises(ValueError):\n            percentage(5, 0)\n\n    def test_zero_part(self):\n        self.assertEqual(percentage(0, 7), 0.0)\n\n    def test_over_100(self):\n        self.assertEqual(percentage(3, 2), 150.0)\n\n    def test_negative(self):\n        self.assertEqual(percentage(-1, 4), -25.0)\n"
+      }
+    },
+    {
+      "tool": "finish",
+      "args": {
+        "result": "Covered basic, rounding, zero whole, zero part, >100%, negative. Assumed calc.percentage(part, whole)."
+      }
+    }
+  ],
+  "builder": [
+    {
+      "tool": "read_file",
+      "args": {
+        "path": "calc.py"
+      }
+    },
+    {
+      "tool": "write_file",
+      "args": {
+        "path": "calc.py",
+        "content": "def add(a, b):\n    return a + b\n\n\ndef subtract(a, b):\n    return a - b\n\n\ndef percentage(part, whole):\n    return part / whole * 100\n"
+      }
+    },
+    {
+      "tool": "finish",
+      "args": {
+        "result": "Added percentage()."
+      }
+    },
+    {
+      "tool": "write_file",
+      "args": {
+        "path": "calc.py",
+        "content": "def add(a, b):\n    return a + b\n\n\ndef subtract(a, b):\n    return a - b\n\n\ndef percentage(part, whole):\n    if whole == 0:\n        raise ValueError(\"whole must not be zero\")\n    return round(part / whole * 100, 2)\n"
+      }
+    },
+    {
+      "tool": "finish",
+      "args": {
+        "result": "Added rounding and the zero check."
+      }
+    }
+  ],
+  "reviewer": [
+    {
+      "tool": "finish",
+      "args": {
+        "result": {
+          "verdict": "approve",
+          "issues": []
+        }
+      }
+    }
+  ]
+}

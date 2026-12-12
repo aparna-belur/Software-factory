@@ -1,0 +1,100 @@
+# Factory config: the one file that controls the factory.
+# Models: Databricks (Model Serving or AI Gateway) is set up below; any OpenAI-compatible endpoint also works.
+# Tokens and keys never go in this file: use environment variables or factory.local.toml (git-ignored).
+# Check it with:  python run.py doctor
+
+[run]
+team = "my-team"
+max_attempts_per_task = 3
+max_final_fix_rounds = 3
+max_agent_steps = 30
+token_budget = 3000000      # hard stop for the whole run
+max_minutes = 0             # 0 = no wall-clock cap
+status_interval_sec = 120   # how often status.md is rewritten
+
+# ---- phase 1: REQUIREMENTS (the only phase where a person takes part) --------------------------
+[requirements]
+mode = "interactive"        # interactive: answer the Manager's questions and approve the spec in the terminal
+                            # auto: no person; the Manager assumes and writes its assumptions down
+max_rounds = 3              # question rounds (and change-request rounds at approval)
+max_questions = 5           # questions per round
+require_approval = true     # the spec must be approved before DESIGN starts
+
+# ---- phase 5: DEPLOY (a plain script step; skipped unless enabled) -------------------------------
+[deploy]
+enabled = false
+command = ""                # runs in the workspace, e.g. "docker compose up -d --build"
+healthcheck_url = ""        # optional, e.g. "http://localhost:8080/health"
+healthcheck_timeout_sec = 60
+timeout_sec = 600
+only_if_tests_pass = true   # never deploy when the TEST phase failed
+
+# ---- Databricks connection -------------------------------------------------------------------
+# Credentials come from a .env file next to this one (git-ignored; copy .env.example), never from here:
+#   DATABRICKS_HOST=https://adb-xxxxxxxxxxxx.azuredatabricks.net
+#   DATABRICKS_CLIENT_ID=...          service principal (OAuth): the factory exchanges these for a
+#   DATABRICKS_CLIENT_SECRET=...      short-lived token at <host>/oidc/v1/token and renews it itself
+#   (or DATABRICKS_TOKEN=dapi... for a personal access token instead)
+# Every model below goes through the same AI Gateway address; only the model name changes.
+# Check everything with:  python run.py doctor
+[databricks]
+api = "gateway"             # "gateway": <host>/ai-gateway/mlflow/v1   (Unity AI Gateway, any model it offers)
+                            # "serving": <host>/serving-endpoints      (Model Serving endpoints)
+# gateway_url = "https://<your-ai-gateway-url>"   # only if your gateway has its own URL, not <host>/ai-gateway
+auth = "oauth"              # "oauth": DATABRICKS_CLIENT_ID + DATABRICKS_CLIENT_SECRET   "token": DATABRICKS_TOKEN
+oauth_scope = "ai-gateway"
+
+# ---- models ------------------------------------------------------------------------------------
+# One block per model. `model` is the model name exactly as your AI Gateway lists it (the names below
+# are examples: replace them with what your gateway offers). Add as many blocks as you like and
+# pick per agent in the roles section at the end. Buildathon rule: no Claude models at run time.
+# price_in / price_out: USD per 1 million tokens, from your Databricks pricing. They are only used to
+# fill the cost columns in the log and report; 0 shows $0.00.
+
+[models.dbx_oss20b]
+provider = "databricks"
+model = "system.ai.gpt-oss-120b"   # gpt-oss-20b through the AI Gateway (available on Free Edition)
+temperature = 0.2
+max_tokens = 4096
+timeout_sec = 300
+price_in = 0.0
+price_out = 0.0
+
+# Another model, for example as a fallback (list it second in an agent's line below):
+# [models.dbx_other]
+# provider = "databricks"
+# model = "<another model name from the gateway>"
+# max_tokens = 4096
+#
+# One model through Model Serving instead of the gateway: add  api = "serving"  to its block.
+
+# Local model on this computer (Ollama), kept as an alternative: ollama pull qwen2.5-coder:14b
+[models.local]
+provider = "openai_compat"
+base_url = "http://localhost:11434/v1"
+api_key_env = ""
+model = "qwen2.5-coder:14b"
+temperature = 0.2
+max_tokens = 2048
+timeout_sec = 300
+price_in = 0.0     # USD per million tokens; free models cost 0
+price_out = 0.0
+
+# Hosted free tier (example shape only - replace base_url / model / key with what the organiser shares)
+# [models.hosted]
+# provider = "openai_compat"
+# base_url = "https://openrouter.ai/api/v1"
+# api_key_env = "FACTORY_HOSTED_KEY"
+# model = "<a free open model id>"
+# max_tokens = 2048
+
+# ---- which agent uses which model -----------------------------------------------------------
+# A list per agent: the first is used; the next ones only if it fails (rate limit, outage).
+# Every model call is logged with its agent, phase, model, provider, tokens and price.
+# Every agent uses gpt-oss-20b. To add a fallback later, list a second model after it.
+[roles]
+manager   = ["dbx_oss20b"]   # REQUIREMENTS: questions + spec
+architect = ["dbx_oss20b"]   # DESIGN: approach + tasks with depends_on
+tester    = ["dbx_oss20b"]   # DESIGN: tests written from the spec, before code
+builder   = ["dbx_oss20b"]   # DEVELOP: writes the code
+reviewer  = ["dbx_oss20b"]   # DEVELOP: reviews each diff
