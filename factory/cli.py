@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import re
 import shutil
@@ -11,6 +12,7 @@ import time
 from pathlib import Path
 
 from . import config as config_mod
+from . import report
 from .agent import parse_action
 from .llm import LLM, LLMError
 from .pipeline import Pipeline
@@ -49,7 +51,15 @@ def cmd_run(a) -> int:
     slug = re.sub(r"[^a-z0-9]+", "-", problem.lower())[:24].strip("-") or "run"
     run_dir = Path(a.runs_dir).resolve() / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
     print(f"run dir: {run_dir}")
-    pipe = Pipeline(cfg, a.repo, problem, run_dir, ROOT, ask=ask)
+    creds = None
+    if cfg.reporting["enabled"]:
+        if sys.stdin.isatty():
+            creds = report.ask_credentials(getpass.getpass)
+        else:
+            creds = report.credentials_from_env()
+        print("Factory Floor: heartbeat every minute to " + cfg.reporting["url"] if creds
+              else f"Factory Floor: no token ({report.TOKEN_ENV}), so nothing is reported")
+    pipe = Pipeline(cfg, a.repo, problem, run_dir, ROOT, ask=ask, report_creds=creds)
     summary = pipe.run()
     print((run_dir / "status.md").read_text(encoding="utf-8"))
     print(f"outcome: {summary['outcome']}  |  report: {run_dir / 'report.md'}  |  branch: {summary['branch']}")

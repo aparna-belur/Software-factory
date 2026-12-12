@@ -37,6 +37,13 @@ healthcheck_timeout_sec = 60
 timeout_sec = 600
 only_if_tests_pass = true   # never deploy when the TEST phase failed
 
+# ---- Factory Floor reporting: heartbeat every minute from the start of requirements ------------
+# Needs FACTORY_FLOOR_TOKEN (and optionally FACTORY_FLOOR_HEADER) in .env; the CLI asks if they are missing.
+[reporting]
+enabled = true
+url = "https://factory-floor.therixai.com/v1/events"
+interval_sec = 60
+
 # ---- models ------------------------------------------------------------------------------------
 # One block per model. Add as many as you like and pick per agent in the [roles] section at the end.
 # Buildathon rule: no Claude models at run time.

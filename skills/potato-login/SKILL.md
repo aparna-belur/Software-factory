@@ -1,15 +1,15 @@
 ---
 name: potato-login
-description: Add "Login with Coditas" to an app using Potato (OAuth 2.0 / OIDC, Authorization Code + PKCE, @coditas.com only). Load for any login, sign-in, session, logout or user-identity work.
+description: Add "Login with Potato" to an app using Potato (OAuth 2.0 / OIDC, Authorization Code + PKCE, company Google Workspace accounts only). Load for any login, sign-in, session, logout or user-identity work.
 ---
-# Potato - Login with Coditas
+# Potato - Login with Potato
 
-Source: https://potato.coditas.org/docs/auth (read 2026-12-10). Employee Data API and the other Potato docs were NOT read; do not invent them.
+Source: the Potato auth docs (read 2026-12-10). Employee Data API and the other Potato docs were NOT read; do not invent them.
 
 ## Rules
 - Login MUST use Potato: Authorization Code flow with PKCE (`code_challenge_method=S256`). No home-made login, no implicit flow (`response_type=token`), no password forms.
-- Only `@coditas.com` Google Workspace accounts can sign in; Potato rejects others at the Google step.
-- `client_secret` is server-side only. Never in browser code, never committed. Read `POTATO_CLIENT_ID`, `POTATO_CLIENT_SECRET`, `POTATO_BASE_URL` (default `https://potato.coditas.org`) and the callback URL from environment variables; list them in `.env.example`.
+- Only the company's Google Workspace accounts can sign in; Potato rejects others at the Google step.
+- `client_secret` is server-side only. Never in browser code, never committed. Read `POTATO_CLIENT_ID`, `POTATO_CLIENT_SECRET`, `POTATO_BASE_URL` (the Potato server address, no default) and the callback URL from environment variables; list them in `.env.example`.
 - The PKCE `code_verifier` stays on the server (or in the server-side session); only the challenge goes to Potato. Verify `state` on the callback (CSRF).
 
 ## Flow

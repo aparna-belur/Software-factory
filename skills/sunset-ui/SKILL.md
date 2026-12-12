@@ -1,6 +1,6 @@
 ---
 name: sunset-ui
-description: Build screens with Sunset UI, the Coditas component library. Load for any UI, page, form, layout, component or styling work in a front end.
+description: Build screens with Sunset UI, the company's component library. Load for any UI, page, form, layout, component or styling work in a front end.
 ---
 # Sunset UI - PLACEHOLDER, replace with the real docs
 

@@ -48,6 +48,12 @@ DEFAULT_DEPLOY = {
     "only_if_tests_pass": True,     # never deploy a run whose Test phase failed
 }
 
+DEFAULT_REPORTING = {
+    "enabled": True,                # send heartbeats to Factory Floor when a token is available (see .env.example)
+    "url": "https://factory-floor.therixai.com/v1/events",
+    "interval_sec": 60,             # heartbeat period; the guide asks for one a minute
+}
+
 
 class Config:
     def __init__(self, data: dict, base_dir: Path):
@@ -59,6 +65,7 @@ class Config:
         self.roles: dict = dict(data.get("roles", {}))
         self.requirements = {**DEFAULT_REQUIREMENTS, **data.get("requirements", {})}
         self.deploy = {**DEFAULT_DEPLOY, **data.get("deploy", {})}
+        self.reporting = {**DEFAULT_REPORTING, **data.get("reporting", {})}
         self.databricks: dict = dict(data.get("databricks", {}))
         self.local_file: Path | None = None   # factory.local.toml, if one was merged in
         self.env_loaded: list[str] = []       # variable names read from .env (values are never kept here)
