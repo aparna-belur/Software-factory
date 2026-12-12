@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import config as config_mod
-from . import repo_access
+from . import repo_access, report
 from .pipeline import Pipeline
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -151,7 +151,8 @@ class Workflow:
             cfg.requirements["mode"] = "auto" if skip_questions else "interactive"
             slug = re.sub(r"[^a-z0-9]+", "-", problem.lower())[:24].strip("-") or "run"
             run_dir = self.runs_dir.resolve() / f"{time.strftime('%Y%m%d-%H%M%S')}-{slug}"
-            self.pipe = Pipeline(cfg, str(self.repo.path), problem, run_dir, ROOT, ask=self._ask, say=self._say)
+            self.pipe = Pipeline(cfg, str(self.repo.path), problem, run_dir, ROOT, ask=self._ask, say=self._say,
+                                 report_creds=report.credentials_from_env())
             self.log, self.since_ask, self.pending, self.error = [], [], None, ""
             self.stage = "running"
         threading.Thread(target=self._run, daemon=True).start()

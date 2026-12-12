@@ -29,8 +29,9 @@ from pathlib import Path
 from . import gitops, intake
 from .deploy import DeployResult, run_deploy
 from .agent import AgentResult, _json_objects, run_agent
-from .config import Config
+from .config import Config, PHASES
 from .llm import LLM, BudgetExceeded, LLMError
+from .report import DONE, WAITING, WORKING, Credentials, FactoryFloor, _safe_url
 from .runlog import RunLog
 from .skills import Skills
 from .stations import Checker
@@ -60,7 +61,7 @@ def as_dict(result) -> dict | None:
 
 class Pipeline:
     def __init__(self, cfg: Config, repo: str, problem: str, run_dir: Path, factory_root: Path, *,
-                 llm: LLM | None = None, ask=None, say=None):
+                 llm: LLM | None = None, ask=None, say=None, report_creds: Credentials | None = None):
         self.cfg, self.repo, self.problem = cfg, repo, problem.strip()
         self.run_dir = Path(run_dir).resolve()
         self.root = Path(factory_root).resolve()
@@ -72,6 +73,18 @@ class Pipeline:
         self.stash = self.run_dir / "stash"
         # ask(prompt) -> str reads one answer from a person; None means nobody is there (auto mode)
         self.ask = ask if cfg.requirements["mode"] == "interactive" else None
+        # Factory Floor reporting (heartbeat every minute from the start of requirements); off without credentials
+        self.interventions = 0
+        self.agents_active = 0
+        self.waiting = False
+        self.reporter: FactoryFloor | None = None
+        rp = cfg.reporting
+        if report_creds and rp["enabled"]:
+            self.reporter = FactoryFloor(rp["url"], report_creds, self._floor_snapshot, stages=list(PHASES),
+                                         interval=rp["interval_sec"],
+                                         on_error=lambda m: self.log.event("report_error", error=m))
+        if self.ask:
+            self.ask = self._counted(self.ask)
         self.say = say or print
         self.agents_md = (self.root / "AGENTS.md").read_text(encoding="utf-8") if (self.root / "AGENTS.md").exists() else ""
         self.t0 = time.time()
@@ -98,6 +111,8 @@ class Pipeline:
         try:
             self._setup()
             self._intake()
+            if self.reporter:
+                self.reporter.start()
             self._phase("requirements", self._requirements)
             self._phase("design", self._design)
             self._phase("develop", self._build_all)
@@ -125,6 +140,7 @@ class Pipeline:
         """Run one phase: stamp it on every log event, time it, and record how it ended."""
         self.log.phase = name
         self.state.set(stage=name)
+        self._report_change()
         n = len(self.phases) + 1
         self.say(f"\n=== phase {n} of 5: {name.upper()} ===")
         self.log.event("phase_start", name=name)
@@ -551,7 +567,11 @@ class Pipeline:
             + "\n\nAnswer in plain text: every reply is exactly one JSON object as shown above. "
               "Do not use native function or tool calling; the factory reads only the text of your reply.",
         ]))
-        res = run_agent(role, self.llm, tools, system, user, self.cfg, self.log)
+        self.agents_active += 1
+        try:
+            res = run_agent(role, self.llm, tools, system, user, self.cfg, self.log)
+        finally:
+            self.agents_active -= 1
         self.log.event("agent_done", role=role, ok=res.ok, steps=res.steps, reason=res.reason)
         return res
 
@@ -615,7 +635,51 @@ class Pipeline:
         (self.run_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         (self.run_dir / "report.md").write_text(self._report(summary), encoding="utf-8")
         self.status.stop()
+        if self.reporter:  # `done` is compulsory: it is the finish time
+            self.reporter.stop()
+            self.reporter.done(f"{outcome}; {self.state.tests_pass}/{self.state.tests_total} tests passing")
         return summary
+
+    # ---------------------------------------- Factory Floor reporting -----------------------------
+    def _counted(self, ask):
+        """Wrap the person's input: while it waits the status is waiting_on_human, and each answer counts."""
+        def wrapped(prompt):
+            self.waiting = True
+            self._report_change()
+            try:
+                return ask(prompt)
+            finally:
+                self.waiting = False
+                self.interventions += 1
+                self._report_change()
+        return wrapped
+
+    def _report_change(self) -> None:
+        if self.reporter:
+            self.reporter.notify_change()
+
+    def _floor_snapshot(self) -> dict:
+        s, u = self.state, self.log.usage_summary()
+        done = sum(1 for t in self.task_log if t["status"] == "done")
+        by_model = []
+        for name, m in u["by_model"].items():
+            row = {"model": m.get("model_id") or name, "input_tokens": m["tokens_in"], "output_tokens": m["tokens_out"]}
+            if m["cost"]:
+                row["cost_usd"] = round(m["cost"], 4)
+            by_model.append(row)
+        links = {}
+        if _safe_url(self.cfg.deploy["git_url"]):
+            links["repo"] = _safe_url(self.cfg.deploy["git_url"])
+        if self.cfg.deploy["healthcheck_url"].startswith("http"):
+            links["deploy"] = self.cfg.deploy["healthcheck_url"]
+        return {
+            "stage": s.stage, "status": WAITING if self.waiting else (DONE if s.done else WORKING),
+            "now": f"{s.station}: {s.task_title}",
+            "progress": {"done": done, "total": s.task_total} if s.task_total else None,
+            "tests": {"passed": s.tests_pass, "failed": max(0, s.tests_total - s.tests_pass)} if s.tests_total else None,
+            "agents_active": self.agents_active, "human_interventions": self.interventions,
+            "links": links or None, "usage": {"llm_calls": u["llm_calls"], "by_model": by_model},
+        }
 
     def _report(self, s: dict) -> str:
         u = s["usage"]
